@@ -1,4 +1,4 @@
-import type { ONode } from './types'
+import type { DocNode, DocTree, FolderNode, ONode, Workspace } from './types'
 import { uid } from './tree'
 
 const n = (text: string, extra: Partial<ONode> = {}): ONode => ({
@@ -8,44 +8,65 @@ const n = (text: string, extra: Partial<ONode> = {}): ONode => ({
   ...extra,
 })
 
-/** First-run welcome content — doubles as a self-documenting tour. */
-export function seedRoot(): ONode {
-  return {
-    id: 'root',
-    text: 'My outline',
+const page = (root: ONode): DocNode => ({ kind: 'doc', id: uid(), root, zoomId: null })
+const folder = (title: string, children: DocTree[]): FolderNode => ({
+  kind: 'folder',
+  id: uid(),
+  title,
+  collapsed: false,
+  children,
+})
+
+/** First-run welcome workspace — doubles as a self-documenting tour. */
+export function seedWorkspace(): Workspace {
+  const welcome = page({
+    id: uid(),
+    text: 'DMMJ — personal hub',
     children: [
-      n('Welcome to DMMJ', {
-        note: 'A Workflowy-style outliner for your personal hub.',
+      n('Welcome to your hub', {
+        note: 'Pages and folders live in the sidebar — everything saves to this device.',
         children: [
-          n('Everything you type saves automatically to this device (browser storage).'),
-          n('No accounts yet — cloud sync comes later, so this build is intentionally local.'),
+          n('Each page is an outline; the first line is the page title.'),
+          n('Make folders to group pages; use ＋ in the sidebar to add more.'),
         ],
       }),
-      n('How it works', {
+      n('Text can be <b>bold</b>, <i>italic</i> or <u>underline</u>', {
+        note: 'Select text and press Cmd/Ctrl+B / I / U — or use B I U in the phone toolbar.',
+      }),
+      n('Style a bullet from the palette button', {
+        note: 'Colors and bullet styles (● ○ ★ ›) apply to the whole bullet.',
+      }),
+      n('Add images from the image button', {
+        note: 'Uploads are compressed and stored in this browser; use a URL to hotlink.',
+      }),
+      n('Keyboard', {
         children: [
-          n('Click a line to edit it • Enter makes a new bullet'),
-          n('Tab indents • Shift+Tab outdents • Backspace merges'),
-          n('Alt+↑ / Alt+↓ moves a bullet up or down'),
-          n('Cmd/Ctrl+Enter marks a bullet done', { done: true }),
-          n('Cmd/Ctrl+J adds a note, like this one', {
-            note: 'Notes are the smaller grey text under a bullet. Esc returns to the main text.',
+          n('Enter new bullet · Tab / Shift+Tab indent'),
+          n('Backspace merges · Alt+↑↓ moves a bullet'),
+          n('Cmd/Ctrl+Enter done · Cmd/Ctrl+J note · Esc zooms out'),
+          n('Click the magnifier to zoom into a bullet', {
+            children: [n('Zoomed in — you see only this branch')],
           }),
-          n('Click the chevron to collapse • the magnifier zooms into a bullet', {
-            children: [
-              n('Zoomed in — you are seeing only this branch'),
-              n('Esc or ‹ All zooms back out'),
-            ],
-          }),
         ],
       }),
-      n('Ideas for the hub', {
-        children: [
-          n('me@dmmj.app inbox'),
-          n('Notes & long-form writing'),
-          n('Reading list, bookmarks…'),
-          n('Done items look like this', { done: true }),
-        ],
-      }),
+      n('Done items look like this', { done: true }),
     ],
-  }
+  })
+
+  const inbox = page({
+    id: uid(),
+    text: 'Ideas for the hub',
+    children: [
+      n('me@dmmj.app inbox'),
+      n('Reading list'),
+      n('Long-form writing'),
+    ],
+  })
+
+  const tree: DocTree[] = [
+    welcome,
+    folder('Projects', [inbox, page({ id: uid(), text: 'Project notes', children: [n('…')] })]),
+  ]
+
+  return { tree, activeDocId: welcome.id }
 }

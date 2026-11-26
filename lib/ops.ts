@@ -1,5 +1,6 @@
 import type { FocusSpec, ONode } from './types'
 import { findNode, locate, mkNode, patchTree, removeNode, visibleRows, withChildren } from './tree'
+import { plainText } from './html'
 
 export type Ctx = { root: ONode; zoomId: string | null }
 export type OpResult = { root: ONode; focus?: FocusSpec } | null
@@ -9,15 +10,18 @@ function startOf(ctx: Ctx): ONode {
   return ctx.zoomId ? findNode(ctx.root, ctx.zoomId) ?? ctx.root : ctx.root
 }
 
-/** Enter: split a bullet at the caret — children stay with the first half. */
-export function split(ctx: Ctx, id: string, caret: number): OpResult {
+/**
+ * Enter: split a bullet at the caret. The component extracts both halves
+ * (see lib/caret.ts) — children stay with the first half, like Workflowy.
+ */
+export function splitHTML(ctx: Ctx, id: string, before: string, after: string): OpResult {
   const loc = locate(ctx.root, id)
   if (!loc?.parent) return null
   const me = loc.parent.children[loc.index]
-  const fresh = mkNode({ text: me.text.slice(caret) })
+  const fresh = mkNode({ text: after })
   const root = withChildren(ctx.root, loc.parent.id, (cs) => {
     const out = [...cs]
-    out[loc.index] = { ...me, text: me.text.slice(0, caret) }
+    out[loc.index] = { ...me, text: before }
     out.splice(loc.index + 1, 0, fresh)
     return out
   })
@@ -69,10 +73,13 @@ export function removeEmpty(ctx: Ctx, id: string): OpResult {
   if (i === -1) return null
   const prev = i > 0 ? rows[i - 1].node : null
   const root = removeNode(ctx.root, id)
-  return { root, focus: prev ? { id: prev.id, pos: 'end' } : { id: start.id, pos: 'end' } }
+  return { root, focus: prev ? { id: prev.id, pos: 'end' } : { id: start.id, pos: 'end', title: true } }
 }
 
-/** Backspace at start of a non-empty bullet: merge into the previous sibling (or outdent). */
+/**
+ * Backspace at start of a non-empty bullet: merge into the previous sibling
+ * (or outdent if it's the first child). Caret lands at the old text length.
+ */
 export function mergeBackspace(ctx: Ctx, id: string): OpResult {
   const loc = locate(ctx.root, id)
   if (!loc?.parent) return null
@@ -80,7 +87,7 @@ export function mergeBackspace(ctx: Ctx, id: string): OpResult {
   if (index === 0) return outdent(ctx, id, 0)
   const prev = parent.children[index - 1]
   const me = parent.children[index]
-  const caret = prev.text.length
+  const caret = plainText(prev.text).length
   const prevUpdated: ONode = {
     ...prev,
     text: prev.text + me.text,

@@ -1,160 +1,346 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
+import type {
+  ChangeEvent,
+  ClipboardEvent as ReactClipboardEvent,
+  KeyboardEvent as ReactKeyboardEvent,
+  MouseEvent as ReactMouseEvent,
+  ReactNode,
+} from 'react'
 import {
   ArrowDown,
   ArrowUp,
+  Bold,
   Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   CornerDownLeft,
+  Image as ImageIcon,
   IndentDecrease,
   IndentIncrease,
+  Italic,
+  Menu,
+  Palette,
   RotateCcw,
+  Underline,
   ZoomIn,
 } from 'lucide-react'
+import { AutoEditable } from '@/components/AutoEditable'
 import { AutoTextarea } from '@/components/AutoTextarea'
-import { seedRoot } from '@/lib/seed'
+import { Sidebar } from '@/components/Sidebar'
 import * as op from '@/lib/ops'
-import { clearDoc, loadDoc, saveDoc } from '@/lib/storage'
-import type { FocusSpec, ONode } from '@/lib/types'
+import { clearWorkspace, loadWorkspace, saveWorkspace } from '@/lib/storage'
+import { seedWorkspace } from '@/lib/seed'
+import { plainText, sanitizeHTML } from '@/lib/html'
+import {
+  caretAtEnd,
+  caretAtStart,
+  getCaretPlainOffset,
+  setCaretAtPlainOffset,
+  splitHTMLAtCaret,
+} from '@/lib/caret'
+import { compressImage } from '@/lib/image'
+import {
+  docTitle,
+  findFirstDoc,
+  findTree,
+  insertInto,
+  newDoc,
+  newFolder,
+  removeFromTree,
+  setFolderTitle,
+  toggleFolder,
+  updateDoc,
+} from '@/lib/docs'
+import type { BulletStyle, FocusSpec, ONode, Workspace } from '@/lib/types'
 import { findNode, findPath, patchTree, visibleRows } from '@/lib/tree'
 import type { FlatRow } from '@/lib/tree'
 
 const isMod = (e: ReactKeyboardEvent) => e.metaKey || e.ctrlKey
 
+const COLORS = ['#dc2626', '#ea580c', '#d97706', '#16a34a', '#2563eb', '#7c3aed', '#db2777', '#525252']
+const BULLETS: { value?: BulletStyle; label: string }[] = [
+  { value: undefined, label: 'Auto' },
+  { value: 'dot', label: '●' },
+  { value: 'ring', label: '○' },
+  { value: 'star', label: '★' },
+  { value: 'chevron', label: '›' },
+  { value: 'none', label: '—' },
+]
+
+type MenuState = { kind: 'style' | 'image'; id: string; x: number; y: number }
+
 export default function OutlineEditor() {
-  const [root, setRoot] = useState<ONode | null>(null)
-  const [zoomId, setZoomId] = useState<string | null>(null)
+  const [ws, setWs] = useState<Workspace | null>(null)
   const [focusSpec, setFocusSpec] = useState<FocusSpec | null>(null)
   const [activeId, setActiveId] = useState<string | null>(null)
-  const refs = useRef(new Map<string, HTMLTextAreaElement>())
+  const [menu, setMenu] = useState<MenuState | null>(null)
+  const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [saveWarn, setSaveWarn] = useState(false)
+  const refs = useRef(new Map<string, HTMLElement>())
+  const fileInput = useRef<HTMLInputElement | null>(null)
+  const uploadTarget = useRef<string | null>(null)
 
-  // ---- load once, on the client (localStorage is not available during SSR) ----
+  // ---- load once, on the client ----
   useEffect(() => {
-    const loaded = loadDoc()
-    setRoot(loaded?.root ?? seedRoot())
-    setZoomId(loaded?.zoomId ?? null)
+    setWs(loadWorkspace() ?? seedWorkspace())
   }, [])
 
   // ---- debounced autosave ----
   useEffect(() => {
-    if (!root) return
-    const t = setTimeout(() => saveDoc(root, zoomId), 300)
+    if (!ws) return
+    const t = setTimeout(() => setSaveWarn(!saveWorkspace(ws)), 300)
     return () => clearTimeout(t)
-  }, [root, zoomId])
+  }, [ws])
+
+  const doc = useMemo(() => {
+    if (!ws || !ws.activeDocId) return null
+    const t = findTree(ws.tree, ws.activeDocId)
+    return t && t.kind === 'doc' ? t : null
+  }, [ws])
+
+  const rootNode = doc?.root ?? null
+  const zoomId = doc?.zoomId ?? null
 
   const start = useMemo(() => {
-    if (!root) return null
-    return (zoomId ? findNode(root, zoomId) : root) ?? root
-  }, [root, zoomId])
+    if (!rootNode) return null
+    return (zoomId ? findNode(rootNode, zoomId) : rootNode) ?? rootNode
+  }, [rootNode, zoomId])
 
   const rows = useMemo(() => (start ? visibleRows(start) : []), [start])
 
   const crumbs = useMemo(() => {
-    if (!root || !zoomId) return [] as ONode[]
-    const path = findPath(root, zoomId)
-    return path ? path.slice(1, -1) : [] // ancestors between the true root and the zoomed node
-  }, [root, zoomId])
+    if (!rootNode || !zoomId) return [] as ONode[]
+    const path = findPath(rootNode, zoomId)
+    return path ? path.slice(1, -1) : []
+  }, [rootNode, zoomId])
 
-  // ---- move the caret after structural operations ----
+  // ---- caret after structural operations ----
   useEffect(() => {
     if (!focusSpec) return
-    const key = focusSpec.note ? `${focusSpec.id}:note` : focusSpec.id
+    const spec = focusSpec
+    const key = spec.title ? `${spec.id}:title` : spec.note ? `${spec.id}:note` : spec.id
     const el = refs.current.get(key)
     if (el) {
-      el.focus()
-      const pos = focusSpec.pos === 'end' ? el.value.length : Math.min(focusSpec.pos, el.value.length)
-      el.setSelectionRange(pos, pos)
+      if (el instanceof HTMLTextAreaElement) {
+        el.focus()
+        const pos = spec.pos === 'end' ? el.value.length : Math.min(spec.pos, el.value.length)
+        el.setSelectionRange(pos, pos)
+      } else {
+        setCaretAtPlainOffset(el, spec.pos)
+      }
     }
     setFocusSpec(null)
   }, [focusSpec])
 
-  const reg = (key: string) => (el: HTMLTextAreaElement | null) => {
+  const reg = (key: string) => (el: HTMLElement | null) => {
     if (el) refs.current.set(key, el)
     else refs.current.delete(key)
   }
 
-  if (!root || !start) {
-    return (
-      <main className="mx-auto max-w-3xl px-4 py-10 text-sm text-neutral-400">Loading…</main>
-    )
+  if (!ws) {
+    return <main className="mx-auto max-w-3xl px-4 py-10 text-sm text-neutral-400">Loading…</main>
   }
 
-  const ctx: op.Ctx = { root, zoomId }
+  // ---- workspace mutation helpers ----
+  const setTreeFn = (fn: (t: Workspace['tree']) => Workspace['tree']) =>
+    setWs((w) => (w ? { ...w, tree: fn(w.tree) } : w))
 
+  const setRoot = (newRoot: ONode) => {
+    if (!doc) return
+    setTreeFn((t) => updateDoc(t, doc.id, (d) => ({ ...d, root: newRoot })))
+  }
+
+  const setZoom = (z: string | null) => {
+    if (!doc) return
+    setTreeFn((t) => updateDoc(t, doc.id, (d) => ({ ...d, zoomId: z })))
+  }
+
+  const openDoc = (id: string) => {
+    setWs((w) => (w ? { ...w, activeDocId: id } : w))
+    setSidebarOpen(false)
+    setFocusSpec({ id, pos: 'end', title: true })
+  }
+
+  const addPage = (folderId: string | null) => {
+    const d = newDoc()
+    setWs((w) => (w ? { ...w, tree: insertInto(w.tree, folderId, d), activeDocId: d.id } : w))
+    setSidebarOpen(false)
+    setFocusSpec({ id: d.root.id, pos: 'end', title: true })
+  }
+
+  const addFolder = (folderId: string | null) => {
+    const title = prompt('Folder name', 'New folder')?.trim()
+    if (!title) return
+    setTreeFn((t) => insertInto(t, folderId, newFolder(title)))
+  }
+
+  const renameItem = (id: string) => {
+    const t = findTree(ws.tree, id)
+    if (!t) return
+    if (t.kind === 'folder') {
+      const title = prompt('Folder name', t.title)?.trim()
+      if (!title) return
+      setTreeFn((tree) => setFolderTitle(tree, id, title))
+    } else {
+      const title = prompt('Page name', docTitle(t))?.trim()
+      if (!title) return
+      setTreeFn((tree) => updateDoc(tree, id, (d) => ({ ...d, root: { ...d.root, text: title } })))
+      if (id === ws.activeDocId) setFocusSpec({ id: t.root.id, pos: 'end', title: true })
+    }
+  }
+
+  const deleteItem = (id: string) => {
+    const t = findTree(ws.tree, id)
+    if (!t) return
+    const what = t.kind === 'folder' ? `folder "${t.title}" and everything in it` : `page "${docTitle(t)}"`
+    if (!confirm(`Delete ${what}?`)) return
+    setWs((w) => {
+      if (!w) return w
+      const tree = removeFromTree(w.tree, id)
+      if (id === w.activeDocId) {
+        const first = findFirstDoc(tree)
+        return { tree, activeDocId: first ? first.id : null }
+      }
+      return { ...w, tree }
+    })
+    setMenu(null)
+  }
+
+  // ---- outline helpers ----
   const apply = (res: op.OpResult) => {
     if (!res) return
-    setRoot(res.root)
+    if (res.root) setRoot(res.root)
     if (res.focus) setFocusSpec(res.focus)
   }
 
-  const setNodeText = (id: string, text: string) => setRoot(patchTree(root, id, { text }))
-  const setNodeNote = (id: string, note: string) => setRoot(patchTree(root, id, { note }))
+  const ctx: op.Ctx = { root: rootNode ?? { id: '', text: '', children: [] }, zoomId }
+
+  const setNodeText = (id: string, text: string) => rootNode && setRoot(patchTree(rootNode, id, { text }))
+  const setNodeNote = (id: string, note: string) => rootNode && setRoot(patchTree(rootNode, id, { note }))
+  const setNodePatch = (id: string, patch: Partial<ONode>) => rootNode && setRoot(patchTree(rootNode, id, patch))
 
   const zoomIn = (id: string) => {
-    if (!findNode(root, id)) return
-    setZoomId(id)
-    setFocusSpec({ id, pos: 'end' }) // focus the new page title
+    setZoom(id)
+    setFocusSpec({ id, pos: 'end', title: true })
   }
-
   const zoomOut = () => {
-    setZoomId(null)
-    setFocusSpec({ id: root.id, pos: 'end' })
+    setZoom(null)
+    if (rootNode) setFocusSpec({ id: start?.id ?? rootNode.id, pos: 'end', title: true })
   }
 
   const reset = () => {
-    if (!confirm('Reset the outline to the welcome content? Your current outline will be deleted.')) return
-    clearDoc()
-    setRoot(seedRoot())
-    setZoomId(null)
+    if (!confirm('Reset to the welcome workspace? Everything you created will be deleted.')) return
+    clearWorkspace()
+    setWs(seedWorkspace())
+    setZoom(null)
   }
 
-  // ---- keyboard: bullets ----
-  const onRowKey = (e: ReactKeyboardEvent<HTMLTextAreaElement>, row: FlatRow) => {
-    if (e.nativeEvent.isComposing) return // don't hijack IME (CJK) input
-    const el = e.currentTarget
-    const caret = el.selectionStart ?? 0
-    const value = el.value
-    const hasSelection = el.selectionStart !== el.selectionEnd
-    const id = row.node.id
+  // ---- inline styling ----
+  const styleCmd = (cmd: 'bold' | 'italic' | 'underline', id?: string | null) => {
+    const target = id ?? activeId
+    if (!target) return
+    const el = refs.current.get(target)
+    if (!el || !(el instanceof HTMLDivElement)) return
+    el.focus()
+    document.execCommand(cmd, false)
+    setNodeText(target, sanitizeHTML(el.innerHTML))
+  }
 
+  const syncFromDOM = (id: string) => {
+    const el = refs.current.get(id)
+    if (el && el instanceof HTMLDivElement) setNodeText(id, sanitizeHTML(el.innerHTML))
+  }
+
+  const doSplit = (id: string) => {
+    const el = refs.current.get(id)
+    if (!el || !(el instanceof HTMLDivElement)) return
+    const parts = splitHTMLAtCaret(el)
+    if (!parts) return
+    apply(op.splitHTML(ctx, id, parts.before, parts.after))
+  }
+
+  // ---- images ----
+  const setImage = (id: string, src: string | null) => setNodePatch(id, src ? { image: { src } } : { image: undefined })
+
+  const addImageFile = (id: string, file: File) => {
+    compressImage(file)
+      .then((src) => setImage(id, src))
+      .catch(() => alert('Could not load that image.'))
+  }
+
+  const onFilePicked = (e: ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0]
+    const id = uploadTarget.current
+    if (f && id) addImageFile(id, f)
+    e.target.value = ''
+  }
+
+  // ---- keyboard: bullets (contentEditable) ----
+  const onRowKey = (e: ReactKeyboardEvent<HTMLDivElement>, row: FlatRow) => {
+    if (e.nativeEvent.isComposing) return
+    const el = e.currentTarget
+    const id = row.node.id
+    const caret = getCaretPlainOffset(el)
+
+    if (isMod(e) && !e.shiftKey && !e.altKey) {
+      const k = e.key.toLowerCase()
+      if (k === 'b' || k === 'i' || k === 'u') {
+        e.preventDefault()
+        styleCmd(k === 'b' ? 'bold' : k === 'i' ? 'italic' : 'underline', id)
+        return
+      }
+      if (k === 'j') {
+        e.preventDefault()
+        apply(op.addNote(ctx, id))
+        return
+      }
+      if (e.key === 'Enter') {
+        e.preventDefault()
+        apply(op.toggleDone(ctx, id))
+        return
+      }
+    }
     if (e.key === 'Enter' && !e.shiftKey && !isMod(e)) {
       e.preventDefault()
-      apply(op.split(ctx, id, caret))
+      doSplit(id)
+      return
+    }
+    if (e.key === 'Enter' && e.shiftKey) {
+      e.preventDefault()
+      el.focus()
+      document.execCommand('insertHTML', false, '<br>')
+      syncFromDOM(id)
       return
     }
     if (e.key === 'Tab') {
       e.preventDefault()
-      apply(e.shiftKey ? op.outdent(ctx, id, caret) : op.indent(ctx, id, caret))
+      apply(e.shiftKey ? op.outdent(ctx, id, caret ?? 0) : op.indent(ctx, id, caret ?? 0))
       return
     }
     if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
       e.preventDefault()
-      apply(op.moveWithinParent(ctx, id, e.key === 'ArrowUp' ? -1 : 1, caret))
+      apply(op.moveWithinParent(ctx, id, e.key === 'ArrowUp' ? -1 : 1, caret ?? 0))
       return
     }
-    if (isMod(e) && e.key === 'Enter') {
-      e.preventDefault()
-      apply(op.toggleDone(ctx, id))
-      return
-    }
-    if (isMod(e) && e.key.toLowerCase() === 'j') {
-      e.preventDefault()
-      apply(op.addNote(ctx, id))
-      return
-    }
-    if (e.key === 'Backspace' && !hasSelection && !isMod(e) && !e.altKey && caret === 0) {
-      const res = value === '' ? op.removeEmpty(ctx, id) : op.mergeBackspace(ctx, id)
-      if (res) {
+    if (e.key === 'Backspace' && !isMod(e) && !e.altKey && caretAtStart(el)) {
+      const n = row.node
+      if ((n.text ? plainText(n.text).length : 0) === 0 && !n.image && !n.children.length) {
         e.preventDefault()
-        apply(res)
+        apply(op.removeEmpty(ctx, id))
+      } else if (n.text && plainText(n.text).length === 0) {
+        // has image or children but no text — just delete the text part (nothing to merge)
+        e.preventDefault()
+        setNodeText(id, '')
+      } else {
+        e.preventDefault()
+        apply(op.mergeBackspace(ctx, id))
       }
       return
     }
-    if (e.key === 'ArrowUp' && !value.slice(0, caret).includes('\n')) {
+    if (e.key === 'ArrowUp' && caret !== null && caretAtStart(el)) {
       const i = rows.findIndex((r) => r.node.id === id)
       if (i > 0) {
         e.preventDefault()
@@ -162,7 +348,7 @@ export default function OutlineEditor() {
       }
       return
     }
-    if (e.key === 'ArrowDown' && !value.slice(caret).includes('\n')) {
+    if (e.key === 'ArrowDown' && caret !== null && caretAtEnd(el)) {
       const i = rows.findIndex((r) => r.node.id === id)
       if (i >= 0 && i < rows.length - 1) {
         e.preventDefault()
@@ -176,7 +362,24 @@ export default function OutlineEditor() {
     }
   }
 
-  // ---- keyboard: notes ----
+  const onRowPaste = (e: ReactClipboardEvent<HTMLDivElement>, id: string) => {
+    e.preventDefault()
+    const cd = e.clipboardData
+    const file = Array.from(cd.files ?? []).find((f) => f.type.startsWith('image/'))
+    if (file) {
+      addImageFile(id, file)
+      return
+    }
+    const text = cd.getData('text/plain')
+    if (text) {
+      const el = e.currentTarget
+      el.focus()
+      document.execCommand('insertText', false, text)
+      syncFromDOM(id)
+    }
+  }
+
+  // ---- keyboard: notes (plain textareas) ----
   const onNoteKey = (e: ReactKeyboardEvent<HTMLTextAreaElement>, row: FlatRow) => {
     if (e.nativeEvent.isComposing) return
     const el = e.currentTarget
@@ -202,7 +405,7 @@ export default function OutlineEditor() {
     }
   }
 
-  // ---- keyboard: title ----
+  // ---- keyboard: title (plain textarea) ----
   const onTitleKey = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing) return
     if (e.key === 'Enter' && !e.shiftKey && !isMod(e)) {
@@ -212,6 +415,9 @@ export default function OutlineEditor() {
     } else if (e.key === 'Tab') {
       e.preventDefault()
       if (rows.length > 0) setFocusSpec({ id: rows[0].node.id, pos: 'end' })
+    } else if (e.key === 'Escape' && zoomId) {
+      e.preventDefault()
+      zoomOut()
     }
   }
 
@@ -219,7 +425,7 @@ export default function OutlineEditor() {
   const act = (f: (c: op.Ctx, id: string, caret: number) => op.OpResult) => {
     if (!activeId) return
     const el = refs.current.get(activeId)
-    const caret = el ? el.value.length : 0
+    const caret = el && el instanceof HTMLDivElement ? getCaretPlainOffset(el) ?? 0 : 0
     apply(f(ctx, activeId, caret))
   }
 
@@ -239,7 +445,6 @@ export default function OutlineEditor() {
       aria-label={label}
       title={label}
       disabled={disabled}
-      // keep the textarea's focus (and activeId) when tapping toolbar buttons
       onMouseDown={(e) => e.preventDefault()}
       onClick={onClick}
       className="flex h-9 w-9 items-center justify-center rounded-full text-neutral-600 transition hover:bg-neutral-100 disabled:opacity-30"
@@ -248,227 +453,487 @@ export default function OutlineEditor() {
     </button>
   )
 
-  return (
-    <div className="min-h-dvh bg-white">
-      <header className="sticky top-0 z-10 border-b border-neutral-100 bg-white/90 backdrop-blur-sm">
-        <div className="mx-auto flex max-w-3xl items-center gap-3 px-4 py-2.5">
-          <span className="text-sm font-semibold tracking-tight">DMMJ</span>
-          <span className="rounded-full bg-neutral-100 px-2 py-0.5 text-[11px] text-neutral-500">
-            outliner · saves locally
-          </span>
-          <span className="ml-auto hidden text-[11px] text-neutral-400 sm:block">
-            public build — accounts & sync coming
-          </span>
-        </div>
-      </header>
+  const openMenu = (kind: 'style' | 'image', id: string, e: ReactMouseEvent) => {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
+    setMenu({
+      kind,
+      id,
+      x: Math.max(8, Math.min(r.left, window.innerWidth - 280)),
+      y: r.bottom + 6,
+    })
+  }
 
-      <main className="mx-auto max-w-3xl px-4 pb-24 pt-6">
-        {zoomId && (
-          <nav className="mb-2 flex items-center gap-1 text-[13px] text-neutral-400">
+  const menuNode = menu && rootNode ? findNode(rootNode, menu.id) : null
+
+  // ---- bullet glyph ----
+  const bulletSpan = (n: ONode, hasChildren: boolean) => {
+    const b: BulletStyle | 'auto' = n.bullet ?? 'auto'
+    if (b === 'none') {
+      return <span className="mt-[6px] ml-[6px] h-[7px] w-[7px] shrink-0" />
+    }
+    if (b === 'star' || b === 'chevron') {
+      return (
+        <span
+          className="mt-[4px] ml-[4px] w-[13px] shrink-0 text-center text-[11px] leading-[14px]"
+          style={{ color: n.done ? '#10b981' : n.color }}
+        >
+          {b === 'star' ? '★' : '›'}
+        </span>
+      )
+    }
+    const filled = b === 'dot' || (b === 'auto' && (hasChildren || n.done))
+    const c = n.done ? '#10b981' : n.color ? n.color : filled ? '#737373' : '#d4d4d4'
+    return (
+      <span
+        className="mt-[6px] ml-[6px] h-[7px] w-[7px] shrink-0 rounded-full border"
+        style={{ borderColor: c, backgroundColor: filled ? c : 'transparent' }}
+      />
+    )
+  }
+
+  return (
+    <div className="flex min-h-dvh bg-white">
+      {/* mobile sidebar */}
+      <div
+        className={`fixed inset-0 z-30 bg-black/25 sm:hidden ${sidebarOpen ? '' : 'hidden'}`}
+        onClick={() => setSidebarOpen(false)}
+      />
+      <aside
+        className={`fixed inset-y-0 left-0 z-40 w-64 shrink-0 border-r border-neutral-200 transition-transform sm:static sm:translate-x-0 ${
+          sidebarOpen ? 'translate-x-0' : '-translate-x-full'
+        }`}
+      >
+        <Sidebar
+          tree={ws.tree}
+          activeDocId={ws.activeDocId}
+          onOpen={openDoc}
+          onNewPage={addPage}
+          onNewFolder={addFolder}
+          onRename={renameItem}
+          onDelete={deleteItem}
+          onToggleFolder={(id) => setTreeFn((t) => toggleFolder(t, id))}
+        />
+      </aside>
+
+      <div className="min-w-0 flex-1">
+        <header className="sticky top-0 z-10 border-b border-neutral-100 bg-white/90 backdrop-blur-sm">
+          <div className="mx-auto flex max-w-3xl items-center gap-2 px-4 py-2.5">
             <button
               type="button"
-              onClick={zoomOut}
-              className="flex items-center gap-0.5 rounded px-1 py-0.5 hover:bg-neutral-100 hover:text-neutral-700"
+              aria-label="Open pages"
+              onClick={() => setSidebarOpen(true)}
+              className="-ml-1 flex h-8 w-8 items-center justify-center rounded-lg text-neutral-500 hover:bg-neutral-100 sm:hidden"
             >
-              <ChevronLeft className="h-3.5 w-3.5" />
-              <span>All</span>
+              <Menu className="h-4 w-4" />
             </button>
-            {crumbs.map((n) => (
-              <span key={n.id} className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => setZoomId(n.id)}
-                  className="max-w-[12rem] truncate rounded px-1 py-0.5 hover:bg-neutral-100 hover:text-neutral-700"
-                >
-                  {n.text || 'Untitled'}
-                </button>
-                <span className="text-neutral-300">/</span>
-              </span>
-            ))}
-          </nav>
-        )}
+            <span className="text-sm font-semibold tracking-tight">DMMJ</span>
+            <span className="rounded-full bg-neutral-100 px-2 py-0.5 text-[11px] text-neutral-500">
+              outliner · saves locally
+            </span>
+          </div>
+        </header>
 
-        <AutoTextarea
-          textareaRef={reg(start.id)}
-          value={start.text}
-          placeholder="Untitled"
-          onChange={(e) => setNodeText(start.id, e.target.value)}
-          onKeyDown={onTitleKey}
-          className="text-[22px] font-semibold leading-8 tracking-tight"
-        />
-
-        <div className="mt-3 space-y-0.5">
-          {rows.map((row) => {
-            const n = row.node
-            const hasChildren = n.children.length > 0
-            return (
-              <div
-                key={n.id}
-                className={`group relative flex items-start rounded-md px-1 ${
-                  activeId === n.id ? 'bg-neutral-100/70' : ''
-                }`}
-                style={{ paddingLeft: row.depth * 22 }}
-                onClick={(e) => {
-                  if ((e.target as HTMLElement).tagName === 'TEXTAREA') return
-                  const el2 = refs.current.get(n.id)
-                  if (el2) {
-                    el2.focus()
-                    const p = el2.value.length
-                    el2.setSelectionRange(p, p)
-                  }
-                }}
+        <main className="mx-auto max-w-3xl px-4 pb-24 pt-6">
+          {!doc ? (
+            <div className="py-16 text-center">
+              <p className="text-sm text-neutral-400">Nothing open.</p>
+              <button
+                type="button"
+                onClick={() => addPage(null)}
+                className="mt-4 rounded-lg border border-dashed border-neutral-300 px-4 py-2 text-sm text-neutral-500 hover:bg-neutral-50"
               >
-                {row.depth > 0 &&
-                  Array.from({ length: row.depth }).map((_, i) => (
-                    <span
-                      key={i}
-                      aria-hidden
-                      className="pointer-events-none absolute bottom-0 top-0 w-px bg-neutral-100"
-                      style={{ left: 10 + i * 22 }}
-                    />
-                  ))}
-
-                <div className="flex w-[42px] shrink-0 items-start pt-[8px]">
-                  {hasChildren ? (
-                    <button
-                      type="button"
-                      aria-label={n.collapsed ? 'Expand' : 'Collapse'}
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        apply(op.toggleCollapse(ctx, n.id))
-                      }}
-                      className="mt-[2px] flex h-[14px] w-[14px] items-center justify-center rounded text-neutral-400 hover:text-neutral-900"
-                    >
-                      {n.collapsed ? (
-                        <ChevronRight className="h-3.5 w-3.5" />
-                      ) : (
-                        <ChevronDown className="h-3.5 w-3.5" />
-                      )}
-                    </button>
-                  ) : (
-                    <span className="mt-[2px] h-[14px] w-[14px]" aria-hidden />
-                  )}
+                Create a page
+              </button>
+            </div>
+          ) : (
+            <>
+              {zoomId && (
+                <nav className="mb-2 flex items-center gap-1 text-[13px] text-neutral-400">
                   <button
                     type="button"
-                    aria-label="Toggle done"
-                    title="Done (Cmd/Ctrl+Enter)"
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      apply(op.toggleDone(ctx, n.id))
-                    }}
-                    className={`mt-[6px] ml-[6px] h-[7px] w-[7px] shrink-0 rounded-full border transition-colors ${
-                      n.done
-                        ? 'border-emerald-500 bg-emerald-500'
-                        : hasChildren
-                          ? 'border-neutral-500 bg-neutral-500 hover:border-neutral-800'
-                          : 'border-neutral-300 bg-transparent hover:border-neutral-600'
-                    }`}
-                  />
-                </div>
+                    onClick={zoomOut}
+                    className="flex items-center gap-0.5 rounded px-1 py-0.5 hover:bg-neutral-100 hover:text-neutral-700"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                    <span>All</span>
+                  </button>
+                  {crumbs.map((n) => (
+                    <span key={n.id} className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setZoom(n.id)}
+                        className="max-w-[12rem] truncate rounded px-1 py-0.5 hover:bg-neutral-100 hover:text-neutral-700"
+                      >
+                        {plainText(n.text) || 'Untitled'}
+                      </button>
+                      <span className="text-neutral-300">/</span>
+                    </span>
+                  ))}
+                </nav>
+              )}
 
-                <div className="min-w-0 flex-1 pt-[3px]">
-                  <AutoTextarea
-                    textareaRef={reg(n.id)}
-                    value={n.text}
-                    placeholder="…"
-                    onChange={(e) => setNodeText(n.id, e.target.value)}
-                    onKeyDown={(e) => onRowKey(e, row)}
-                    onFocus={() => setActiveId(n.id)}
-                    className={`text-[16px] leading-6 ${
-                      n.done ? 'text-neutral-400 line-through decoration-neutral-300' : 'text-neutral-900'
-                    }`}
-                  />
-                  {n.note !== undefined && (
-                    <AutoTextarea
-                      textareaRef={reg(`${n.id}:note`)}
-                      value={n.note}
-                      placeholder="note…"
-                      onChange={(e) => setNodeNote(n.id, e.target.value)}
-                      onKeyDown={(e) => onNoteKey(e, row)}
-                      onFocus={() => setActiveId(n.id)}
-                      className="mt-[2px] text-[16px] leading-6 text-neutral-400"
-                    />
-                  )}
-                </div>
+              <AutoTextarea
+                textareaRef={reg(`${start?.id ?? ''}:title`)}
+                value={plainText(start?.text ?? '')}
+                placeholder="Untitled"
+                onChange={(e) => start && setNodeText(start.id, e.target.value)}
+                onKeyDown={onTitleKey}
+                className="text-[22px] font-semibold leading-8 tracking-tight"
+              />
 
+              <div className="mt-3 space-y-0.5">
+                {rows.map((row) => {
+                  const n = row.node
+                  const hasChildren = n.children.length > 0
+                  const nodeColor = n.color ? { color: n.color } : undefined
+                  return (
+                    <div
+                      key={n.id}
+                      className={`group relative flex items-start rounded-md px-1 ${
+                        activeId === n.id ? 'bg-neutral-100/70' : ''
+                      }`}
+                      style={{ paddingLeft: row.depth * 22 }}
+                      onClick={(e) => {
+                        if ((e.target as HTMLElement).closest('[contenteditable],textarea,button,img')) return
+                        const el2 = refs.current.get(n.id)
+                        if (el2 && el2 instanceof HTMLDivElement) setCaretAtPlainOffset(el2, 'end')
+                      }}
+                    >
+                      {row.depth > 0 &&
+                        Array.from({ length: row.depth }).map((_, i) => (
+                          <span
+                            key={i}
+                            aria-hidden
+                            className="pointer-events-none absolute bottom-0 top-0 w-px bg-neutral-100"
+                            style={{ left: 10 + i * 22 }}
+                          />
+                        ))}
+
+                      <div className="flex w-[42px] shrink-0 items-start pt-[8px] text-neutral-900">
+                        {hasChildren ? (
+                          <button
+                            type="button"
+                            aria-label={n.collapsed ? 'Expand' : 'Collapse'}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              apply(op.toggleCollapse(ctx, n.id))
+                            }}
+                            className="mt-[2px] flex h-[14px] w-[14px] items-center justify-center rounded text-neutral-400 hover:text-neutral-900"
+                          >
+                            {n.collapsed ? (
+                              <ChevronRight className="h-3.5 w-3.5" />
+                            ) : (
+                              <ChevronDown className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        ) : (
+                          <span className="mt-[2px] h-[14px] w-[14px]" aria-hidden />
+                        )}
+                        <button
+                          type="button"
+                          aria-label="Toggle done"
+                          title="Done (Cmd/Ctrl+Enter)"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            apply(op.toggleDone(ctx, n.id))
+                          }}
+                          className="flex h-[14px] w-[14px] items-center justify-center"
+                        >
+                          {bulletSpan(n, hasChildren)}
+                        </button>
+                      </div>
+
+                      <div className="min-w-0 flex-1 pt-[3px]">
+                        <AutoEditable
+                          editableRef={reg(n.id)}
+                          value={n.text}
+                          placeholder="…"
+                          onInput={(el) => setNodeText(n.id, sanitizeHTML(el.innerHTML))}
+                          onKeyDown={(e) => onRowKey(e, row)}
+                          onPaste={(e) => onRowPaste(e, n.id)}
+                          onFocus={() => setActiveId(n.id)}
+                          style={nodeColor}
+                          className={`text-[16px] leading-6 ${
+                            n.done ? 'text-neutral-400 line-through decoration-neutral-300' : ''
+                          }`}
+                        />
+                        {n.image && (
+                          <div className="relative mt-1.5 inline-block max-w-full">
+                            <img
+                              src={n.image.src}
+                              alt={plainText(n.text) || 'image'}
+                              className={`max-h-72 max-w-full rounded-md object-contain ${n.done ? 'opacity-60' : ''}`}
+                            />
+                          </div>
+                        )}
+                        {n.note !== undefined && (
+                          <AutoTextarea
+                            textareaRef={reg(`${n.id}:note`)}
+                            value={n.note}
+                            placeholder="note…"
+                            onChange={(e) => setNodeNote(n.id, e.target.value)}
+                            onKeyDown={(e) => onNoteKey(e, row)}
+                            onFocus={() => setActiveId(n.id)}
+                            style={nodeColor}
+                            className="mt-[2px] text-[16px] leading-6 opacity-70"
+                          />
+                        )}
+                      </div>
+
+                      <div className="mr-1 mt-[8px] flex shrink-0 items-center gap-0.5 text-neutral-400 opacity-60 transition hover:text-neutral-900 sm:opacity-0 sm:group-hover:opacity-60">
+                        <button
+                          type="button"
+                          aria-label="Style"
+                          title="Color & bullet"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            openMenu('style', n.id, e)
+                          }}
+                          className="flex h-4 w-4 items-center justify-center"
+                        >
+                          <Palette className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Image"
+                          title="Image"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            openMenu('image', n.id, e)
+                          }}
+                          className="flex h-4 w-4 items-center justify-center"
+                        >
+                          <ImageIcon className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Zoom into bullet"
+                          title="Zoom"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            zoomIn(n.id)
+                          }}
+                          className="flex h-4 w-4 items-center justify-center"
+                        >
+                          <ZoomIn className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+
+              {rows.length === 0 && (
                 <button
                   type="button"
-                  aria-label="Zoom into bullet"
-                  title="Zoom"
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    zoomIn(n.id)
-                  }}
-                  className="mr-1 mt-[9px] h-4 w-4 shrink-0 text-neutral-400 opacity-60 transition hover:text-neutral-900 sm:opacity-0 sm:group-hover:opacity-60"
+                  onClick={() => apply(op.appendChild(ctx))}
+                  className="mt-4 rounded-lg border border-dashed border-neutral-300 px-4 py-2 text-sm text-neutral-500 hover:bg-neutral-50"
                 >
-                  <ZoomIn className="h-3.5 w-3.5" />
+                  Add your first bullet
                 </button>
-              </div>
-            )
-          })}
+              )}
+            </>
+          )}
+        </main>
+
+        {/* popovers */}
+        {menu && menuNode && (
+          <>
+            <div
+              className="fixed inset-0 z-40"
+              onMouseDown={() => setMenu(null)}
+              aria-hidden
+            />
+            <div
+              className="fixed z-50 w-64 rounded-xl border border-neutral-200 bg-white p-3 shadow-lg"
+              style={{
+                left: menu.x,
+                top: Math.min(menu.y, Math.max(60, window.innerHeight - 300)),
+              }}
+            >
+              {menu.kind === 'style' ? (
+                <div className="space-y-3">
+                  <div>
+                    <p className="mb-1 text-[11px] font-medium uppercase tracking-wider text-neutral-400">
+                      Bullet
+                    </p>
+                    <div className="flex flex-wrap gap-1">
+                      {BULLETS.map((b) => (
+                        <button
+                          key={b.label}
+                          type="button"
+                          onClick={() => {
+                            setNodePatch(menu.id, { bullet: b.value })
+                            setMenu(null)
+                          }}
+                          className={`h-7 min-w-7 rounded-md border px-2 text-[13px] ${
+                            menuNode.bullet === b.value
+                              ? 'border-neutral-800 bg-neutral-100'
+                              : 'border-neutral-200 hover:border-neutral-400'
+                          }`}
+                        >
+                          {b.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div>
+                    <p className="mb-1 text-[11px] font-medium uppercase tracking-wider text-neutral-400">
+                      Color
+                    </p>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        aria-label="Default color"
+                        title="Default"
+                        onClick={() => {
+                          setNodePatch(menu.id, { color: undefined })
+                          setMenu(null)
+                        }}
+                        className={`flex h-6 w-6 items-center justify-center rounded-full border text-[10px] ${
+                          !menuNode.color ? 'border-neutral-800 bg-neutral-100' : 'border-neutral-200 hover:border-neutral-400'
+                        }`}
+                      >
+                        ×
+                      </button>
+                      {COLORS.map((c) => (
+                        <button
+                          key={c}
+                          type="button"
+                          aria-label={`Color ${c}`}
+                          onClick={() => {
+                            setNodePatch(menu.id, { color: c })
+                            setMenu(null)
+                          }}
+                          className={`h-6 w-6 rounded-full border-2 ${menuNode.color === c ? 'border-neutral-800' : 'border-transparent'}`}
+                          style={{ backgroundColor: c }}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      uploadTarget.current = menu.id
+                      setMenu(null)
+                      fileInput.current?.click()
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-[13px] text-neutral-700 hover:bg-neutral-100"
+                  >
+                    <ImageIcon className="h-3.5 w-3.5" /> Upload image…
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const url = prompt('Image URL (https://…)')?.trim()
+                      if (url) {
+                        if (!/^https?:\/\//i.test(url)) alert('Please paste an http(s) URL.')
+                        else setImage(menu.id, url)
+                      }
+                      setMenu(null)
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-[13px] text-neutral-700 hover:bg-neutral-100"
+                  >
+                    <CornerDownLeft className="h-3.5 w-3.5" /> Image from URL…
+                  </button>
+                  {menuNode.image && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setImage(menu.id, null)
+                        setMenu(null)
+                      }}
+                      className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-[13px] text-red-600 hover:bg-red-50"
+                    >
+                      ✕ Remove image
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          </>
+        )}
+
+        <input
+          ref={fileInput}
+          type="file"
+          accept="image/*"
+          className="hidden"
+          onChange={(e) => onFilePicked(e)}
+        />
+
+        {/* mobile editing toolbar */}
+        <div className="fixed inset-x-0 bottom-0 z-20 flex justify-center pb-[max(env(safe-area-inset-bottom),0.75rem)] sm:hidden">
+          <div className="flex items-center gap-0.5 rounded-2xl border border-neutral-200 bg-white/95 px-1.5 py-1 shadow-lg">
+            <ToolButton label="Bold" disabled={!activeId} onClick={() => styleCmd('bold')}>
+              <Bold className="h-4 w-4" />
+            </ToolButton>
+            <ToolButton label="Italic" disabled={!activeId} onClick={() => styleCmd('italic')}>
+              <Italic className="h-4 w-4" />
+            </ToolButton>
+            <ToolButton label="Underline" disabled={!activeId} onClick={() => styleCmd('underline')}>
+              <Underline className="h-4 w-4" />
+            </ToolButton>
+            <span className="mx-0.5 h-5 w-px bg-neutral-200" />
+            <ToolButton label="New bullet below" disabled={!activeId} onClick={() => act((c, id) => {
+              const el = refs.current.get(id)
+              const parts = el && el instanceof HTMLDivElement ? splitHTMLAtCaret(el) : null
+              if (!parts) return null
+              return op.splitHTML(c, id, parts.before, parts.after)
+            })}>
+              <CornerDownLeft className="h-4 w-4" />
+            </ToolButton>
+            <ToolButton label="Indent" disabled={!activeId} onClick={() => act((c, id, caret) => op.indent(c, id, caret))}>
+              <IndentIncrease className="h-4 w-4" />
+            </ToolButton>
+            <ToolButton label="Outdent" disabled={!activeId} onClick={() => act((c, id, caret) => op.outdent(c, id, caret))}>
+              <IndentDecrease className="h-4 w-4" />
+            </ToolButton>
+            <ToolButton
+              label="Move up"
+              disabled={!activeId}
+              onClick={() => act((c, id, caret) => op.moveWithinParent(c, id, -1, caret))}
+            >
+              <ArrowUp className="h-4 w-4" />
+            </ToolButton>
+            <ToolButton
+              label="Move down"
+              disabled={!activeId}
+              onClick={() => act((c, id, caret) => op.moveWithinParent(c, id, 1, caret))}
+            >
+              <ArrowDown className="h-4 w-4" />
+            </ToolButton>
+            <ToolButton
+              label="Toggle done"
+              disabled={!activeId}
+              onClick={() => act((c, id) => op.toggleDone(c, id))}
+            >
+              <Check className="h-4 w-4" />
+            </ToolButton>
+          </div>
         </div>
 
-        {rows.length === 0 && (
+        <footer className="mx-auto flex max-w-3xl flex-wrap items-center gap-x-4 gap-y-1 px-4 pb-28 pt-8 text-xs text-neutral-400 sm:pb-10">
+          <span className="hidden md:inline">
+            Enter new bullet · Tab / Shift+Tab indent · Alt+↑↓ move · Cmd/Ctrl+B/I/U style ·
+            Cmd/Ctrl+Enter done · Cmd/Ctrl+J note · Esc zoom out
+          </span>
+          <span className="md:hidden">Tap a bullet, then use the toolbar.</span>
+          {saveWarn && (
+            <span className="text-amber-600">⚠ Browser storage is full — changes may not persist.</span>
+          )}
           <button
             type="button"
-            onClick={() => apply(op.appendChild(ctx))}
-            className="mt-4 rounded-lg border border-dashed border-neutral-300 px-4 py-2 text-sm text-neutral-500 hover:bg-neutral-50"
+            onClick={reset}
+            className="ml-auto flex items-center gap-1 rounded px-1 py-0.5 hover:text-neutral-600"
           >
-            Add your first bullet
+            <RotateCcw className="h-3 w-3" /> Reset
           </button>
-        )}
-      </main>
-
-      {/* mobile editing toolbar */}
-      <div className="fixed inset-x-0 bottom-0 z-20 flex justify-center pb-[max(env(safe-area-inset-bottom),0.75rem)] sm:hidden">
-        <div className="flex items-center gap-0.5 rounded-2xl border border-neutral-200 bg-white/95 px-1.5 py-1 shadow-lg">
-          <ToolButton label="New bullet below" disabled={!activeId} onClick={() => act(op.split)}>
-            <CornerDownLeft className="h-4 w-4" />
-          </ToolButton>
-          <ToolButton label="Indent" disabled={!activeId} onClick={() => act(op.indent)}>
-            <IndentIncrease className="h-4 w-4" />
-          </ToolButton>
-          <ToolButton label="Outdent" disabled={!activeId} onClick={() => act(op.outdent)}>
-            <IndentDecrease className="h-4 w-4" />
-          </ToolButton>
-          <ToolButton
-            label="Move up"
-            disabled={!activeId}
-            onClick={() => act((c, id, caret) => op.moveWithinParent(c, id, -1, caret))}
-          >
-            <ArrowUp className="h-4 w-4" />
-          </ToolButton>
-          <ToolButton
-            label="Move down"
-            disabled={!activeId}
-            onClick={() => act((c, id, caret) => op.moveWithinParent(c, id, 1, caret))}
-          >
-            <ArrowDown className="h-4 w-4" />
-          </ToolButton>
-          <ToolButton
-            label="Toggle done"
-            disabled={!activeId}
-            onClick={() => act((c, id) => op.toggleDone(c, id))}
-          >
-            <Check className="h-4 w-4" />
-          </ToolButton>
-        </div>
+        </footer>
       </div>
-
-      <footer className="mx-auto flex max-w-3xl flex-wrap items-center gap-x-4 gap-y-1 px-4 pb-28 pt-8 text-xs text-neutral-400 sm:pb-10">
-        <span className="hidden md:inline">
-          Enter new bullet · Tab / Shift+Tab indent · Alt+↑↓ move · Cmd/Ctrl+Enter done · Cmd/Ctrl+J
-          note · Esc zoom out
-        </span>
-        <span className="md:hidden">Tap a bullet, then use the toolbar.</span>
-        <button
-          type="button"
-          onClick={reset}
-          className="ml-auto flex items-center gap-1 rounded px-1 py-0.5 hover:text-neutral-600"
-        >
-          <RotateCcw className="h-3 w-3" /> Reset
-        </button>
-      </footer>
     </div>
   )
 }

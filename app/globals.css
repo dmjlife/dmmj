@@ -3,3 +3,10 @@
 html {
   -webkit-tap-highlight-color: transparent;
 }
+
+/* contentEditable placeholder */
+[data-placeholder]:empty::before {
+  content: attr(data-placeholder);
+  color: #d4d4d4;
+  pointer-events: none;
+}
