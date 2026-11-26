@@ -24,8 +24,11 @@ import {
   Menu,
   Palette,
   RotateCcw,
+  StickyNote,
   Underline,
+  X,
   ZoomIn,
+  Link2,
 } from 'lucide-react'
 import { AutoEditable } from '@/components/AutoEditable'
 import { AutoTextarea } from '@/components/AutoTextarea'
@@ -71,12 +74,15 @@ const BULLETS: { value?: BulletStyle; label: string }[] = [
 ]
 
 type MenuState = { kind: 'style' | 'image'; id: string; x: number; y: number }
+type SlashState = { id: string; x: number; y: number; query: string; sel: number }
 
 export default function OutlineEditor() {
   const [ws, setWs] = useState<Workspace | null>(null)
   const [focusSpec, setFocusSpec] = useState<FocusSpec | null>(null)
   const [activeId, setActiveId] = useState<string | null>(null)
   const [menu, setMenu] = useState<MenuState | null>(null)
+  const [slash, setSlash] = useState<SlashState | null>(null)
+  const [imageViewer, setImageViewer] = useState<string | null>(null)
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [saveWarn, setSaveWarn] = useState(false)
   const refs = useRef(new Map<string, HTMLElement>())
@@ -134,6 +140,16 @@ export default function OutlineEditor() {
     }
     setFocusSpec(null)
   }, [focusSpec])
+
+  // ---- image viewer: Esc closes ----
+  useEffect(() => {
+    if (!imageViewer) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setImageViewer(null)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [imageViewer])
 
   const reg = (key: string) => (el: HTMLElement | null) => {
     if (el) refs.current.set(key, el)
@@ -278,12 +294,124 @@ export default function OutlineEditor() {
     e.target.value = ''
   }
 
+  // ---- input sync + slash menu ----
+  const onRowInput = (el: HTMLDivElement, id: string) => {
+    const text = sanitizeHTML(el.innerHTML)
+    setNodeText(id, text)
+    const plain = plainText(text)
+    if (plain.startsWith('/')) {
+      const r = el.getBoundingClientRect()
+      setSlash((s) => ({
+        id,
+        x: r.left,
+        y: r.bottom + 6,
+        query: plain.slice(1).toLowerCase(),
+        sel: s?.id === id ? s.sel : 0,
+      }))
+    } else {
+      setSlash((s) => (s?.id === id ? null : s))
+    }
+  }
+
+  /** Slash-command options, filtered by the text typed after "/". */
+  const slashAll = slash
+    ? [
+        {
+          key: 'img-upload',
+          label: 'Image — upload',
+          icon: ImageIcon,
+          run: () => {
+            setNodeText(slash.id, '')
+            setSlash(null)
+            uploadTarget.current = slash.id
+            fileInput.current?.click()
+          },
+        },
+        {
+          key: 'img-url',
+          label: 'Image — from URL',
+          icon: Link2,
+          run: () => {
+            setNodeText(slash.id, '')
+            setSlash(null)
+            const url = prompt('Image URL (https://…)')?.trim()
+            if (url) {
+              if (!/^https?:\/\//i.test(url)) alert('Please paste an http(s) URL.')
+              else setImage(slash.id, url)
+            }
+          },
+        },
+        {
+          key: 'note',
+          label: 'Note',
+          icon: StickyNote,
+          run: () => {
+            setNodeText(slash.id, '')
+            setSlash(null)
+            apply(op.addNote(ctx, slash.id))
+          },
+        },
+        {
+          key: 'done',
+          label: 'Toggle done',
+          icon: Check,
+          run: () => {
+            setNodeText(slash.id, '')
+            setSlash(null)
+            apply(op.toggleDone(ctx, slash.id))
+          },
+        },
+        {
+          key: 'zoom',
+          label: 'Zoom in',
+          icon: ZoomIn,
+          run: () => {
+            setNodeText(slash.id, '')
+            setSlash(null)
+            zoomIn(slash.id)
+          },
+        },
+      ].filter((o) => o.label.toLowerCase().includes(slash.query))
+    : []
+  const slashSel = slash ? Math.min(slash.sel, Math.max(0, slashAll.length - 1)) : 0
+
   // ---- keyboard: bullets (contentEditable) ----
   const onRowKey = (e: ReactKeyboardEvent<HTMLDivElement>, row: FlatRow) => {
     if (e.nativeEvent.isComposing) return
     const el = e.currentTarget
     const id = row.node.id
     const caret = getCaretPlainOffset(el)
+
+    if (imageViewer) {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        setImageViewer(null)
+      }
+      return
+    }
+    if (slash && slash.id === id) {
+      if (e.key === 'ArrowDown' && slashAll.length) {
+        e.preventDefault()
+        setSlash({ ...slash, sel: (slash.sel + 1) % slashAll.length })
+        return
+      }
+      if (e.key === 'ArrowUp' && slashAll.length) {
+        e.preventDefault()
+        setSlash({ ...slash, sel: (slash.sel - 1 + slashAll.length) % slashAll.length })
+        return
+      }
+      if (e.key === 'Enter') {
+        e.preventDefault()
+        if (slashAll.length) slashAll[slashSel].run()
+        else setSlash(null)
+        return
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        setSlash(null)
+        return
+      }
+    }
 
     if (isMod(e) && !e.shiftKey && !e.altKey) {
       const k = e.key.toLowerCase()
@@ -317,11 +445,13 @@ export default function OutlineEditor() {
     }
     if (e.key === 'Tab') {
       e.preventDefault()
+      setSlash(null)
       apply(e.shiftKey ? op.outdent(ctx, id, caret ?? 0) : op.indent(ctx, id, caret ?? 0))
       return
     }
     if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
       e.preventDefault()
+      setSlash(null)
       apply(op.moveWithinParent(ctx, id, e.key === 'ArrowUp' ? -1 : 1, caret ?? 0))
       return
     }
@@ -590,7 +720,7 @@ export default function OutlineEditor() {
                     <div
                       key={n.id}
                       className={`group relative flex items-start rounded-md px-1 ${
-                        activeId === n.id ? 'bg-neutral-100/70' : ''
+                        !n.image && activeId === n.id ? 'bg-neutral-100/70' : ''
                       }`}
                       style={{ paddingLeft: row.depth * 22 }}
                       onClick={(e) => {
@@ -648,7 +778,7 @@ export default function OutlineEditor() {
                           editableRef={reg(n.id)}
                           value={n.text}
                           placeholder="…"
-                          onInput={(el) => setNodeText(n.id, sanitizeHTML(el.innerHTML))}
+                          onInput={(el) => onRowInput(el, n.id)}
                           onKeyDown={(e) => onRowKey(e, row)}
                           onPaste={(e) => onRowPaste(e, n.id)}
                           onFocus={() => setActiveId(n.id)}
@@ -662,7 +792,13 @@ export default function OutlineEditor() {
                             <img
                               src={n.image.src}
                               alt={plainText(n.text) || 'image'}
-                              className={`max-h-72 max-w-full rounded-md object-contain ${n.done ? 'opacity-60' : ''}`}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                if (n.image) setImageViewer(n.image.src)
+                              }}
+                              className={`max-h-72 max-w-full cursor-zoom-in rounded-md object-contain ${
+                                n.done ? 'opacity-60' : ''
+                              }`}
                             />
                           </div>
                         )}
@@ -855,6 +991,65 @@ export default function OutlineEditor() {
               )}
             </div>
           </>
+        )}
+
+        {/* slash command menu ("/" at start of a bullet) */}
+        {slash && slashAll.length > 0 && (
+          <>
+            <div className="fixed inset-0 z-40" onMouseDown={() => setSlash(null)} aria-hidden />
+            <div
+              className="fixed z-50 w-60 rounded-xl border border-neutral-200 bg-white p-1.5 shadow-lg"
+              style={{
+                left: Math.min(slash.x, window.innerWidth - 256),
+                top: Math.min(slash.y, window.innerHeight - 240),
+              }}
+            >
+              {slashAll.map((o, i) => (
+                <button
+                  key={o.key}
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => o.run()}
+                  className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] ${
+                    i === slashSel ? 'bg-neutral-100 text-neutral-900' : 'text-neutral-700 hover:bg-neutral-50'
+                  }`}
+                >
+                  <o.icon className="h-3.5 w-3.5 shrink-0 text-neutral-500" />
+                  {o.label}
+                </button>
+              ))}
+              <p className="px-2 pb-0.5 pt-1 text-[11px] text-neutral-400">↑↓ select · Enter run · Esc dismiss</p>
+            </div>
+          </>
+        )}
+
+        {/* image viewer modal */}
+        {imageViewer && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Image viewer"
+            className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-4 sm:p-8"
+            onClick={() => setImageViewer(null)}
+          >
+            <img
+              src={imageViewer}
+              alt=""
+              className="max-h-full max-w-full rounded-md object-contain shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            />
+            <button
+              type="button"
+              aria-label="Close image viewer"
+              onClick={(e) => {
+                e.stopPropagation()
+                setImageViewer(null)
+              }}
+              className="absolute right-3 top-3 flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-white/90 backdrop-blur hover:bg-white/20"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         )}
 
         <input
