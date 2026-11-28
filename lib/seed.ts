@@ -44,7 +44,8 @@ export function seedWorkspace(): Workspace {
           n('Enter new bullet · Tab / Shift+Tab indent'),
           n('Backspace merges · Alt+↑↓ moves a bullet'),
           n('Cmd/Ctrl+Enter done · Cmd/Ctrl+J note · Esc zooms out'),
-          n('Type / at the start of a bullet for quick actions (images, note…)'),
+          n('Type / at the start of a bullet for blocks — text, headings, images, notes…'),
+          n('Type - at the start of a text line to make it a bullet'),
           n('Click the magnifier to zoom into a bullet', {
             children: [n('Zoomed in — you see only this branch')],
           }),

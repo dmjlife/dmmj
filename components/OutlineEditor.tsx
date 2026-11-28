@@ -24,11 +24,17 @@ import {
   Menu,
   Palette,
   RotateCcw,
+  Sparkles,
   StickyNote,
   Underline,
   X,
   ZoomIn,
   Link2,
+  Type,
+  Heading1,
+  Heading2,
+  Heading3,
+  List,
 } from 'lucide-react'
 import { AutoEditable } from '@/components/AutoEditable'
 import { AutoTextarea } from '@/components/AutoTextarea'
@@ -44,7 +50,12 @@ import {
   setCaretAtPlainOffset,
   splitHTMLAtCaret,
 } from '@/lib/caret'
-import { compressImage } from '@/lib/image'
+import { NeonPanel } from '@/components/neon/NeonPanel'
+import { useNeon } from '@/components/neon/SyncProvider'
+import { WorkspaceLive } from '@/components/neon/WorkspaceLive'
+import { useWorkspaceSync } from '@/lib/client/useWorkspaceSync'
+import { authedFetch, authedJson } from '@/lib/client/network'
+import { compressImage, compressImageBlob } from '@/lib/image'
 import {
   docTitle,
   findFirstDoc,
@@ -57,8 +68,8 @@ import {
   toggleFolder,
   updateDoc,
 } from '@/lib/docs'
-import type { BulletStyle, FocusSpec, ONode, Workspace } from '@/lib/types'
-import { findNode, findPath, patchTree, visibleRows } from '@/lib/tree'
+import type { BlockSize, BulletStyle, FocusSpec, ONode, Workspace } from '@/lib/types'
+import { findNode, findPath, mkNode, patchTree, visibleRows, withChildren } from '@/lib/tree'
 import type { FlatRow } from '@/lib/tree'
 
 const isMod = (e: ReactKeyboardEvent) => e.metaKey || e.ctrlKey
@@ -73,8 +84,42 @@ const BULLETS: { value?: BulletStyle; label: string }[] = [
   { value: 'none', label: '—' },
 ]
 
+/** Font size classes for text blocks (headline sizes). Bullets stay 16px. */
+const SIZE_CLASS: Record<BlockSize, string> = {
+  lg: 'text-[24px] font-bold leading-[32px]',
+  md: 'text-[20px] font-semibold leading-[28px]',
+  sm: 'text-[17px] font-semibold leading-[25px]',
+}
+
+/** Block presets shared by the slash menu, style popover and mobile toolbar. */
+const BLOCKS: { label: string; slash: string; patch: Partial<ONode> }[] = [
+  { label: 'Text', slash: 'Text — paragraph', patch: { type: 'text', size: undefined, bullet: undefined } },
+  { label: 'H1', slash: 'H1 — large heading', patch: { type: 'text', size: 'lg', bullet: undefined } },
+  { label: 'H2', slash: 'H2 — medium heading', patch: { type: 'text', size: 'md', bullet: undefined } },
+  { label: 'H3', slash: 'H3 — small heading', patch: { type: 'text', size: 'sm', bullet: undefined } },
+  { label: 'Bullet', slash: 'Bullet — list item', patch: { type: undefined, size: undefined } },
+]
+
+/** The palette popover's current-block label for a node. */
+const blockLabelOf = (n: ONode): string =>
+  n.type !== 'text'
+    ? 'Bullet'
+    : n.size === 'lg'
+      ? 'H1'
+      : n.size === 'md'
+        ? 'H2'
+        : n.size === 'sm'
+          ? 'H3'
+          : 'Text'
+
 type MenuState = { kind: 'style' | 'image'; id: string; x: number; y: number }
 type SlashState = { id: string; x: number; y: number; query: string; sel: number }
+
+/** The zoomed page as plain text (for the AI Gateway summarizer). */
+function outlineToText(node: ONode, depth = 0): string {
+  const line = '  '.repeat(depth) + (plainText(node.text) || '…') + (node.done ? '  [done]' : '')
+  return [line, ...node.children.flatMap((c) => [outlineToText(c, depth + 1)])].join('\n')
+}
 
 export default function OutlineEditor() {
   const [ws, setWs] = useState<Workspace | null>(null)
@@ -150,6 +195,10 @@ export default function OutlineEditor() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [imageViewer])
+
+  // ---- Neon: Postgres workspace sync + Realtime (no-ops when signed out) ----
+  const { user: neonUser } = useNeon()
+  const sync = useWorkspaceSync(ws, setWs)
 
   const reg = (key: string) => (el: HTMLElement | null) => {
     if (el) refs.current.set(key, el)
@@ -234,6 +283,9 @@ export default function OutlineEditor() {
 
   const ctx: op.Ctx = { root: rootNode ?? { id: '', text: '', children: [] }, zoomId }
 
+  /** The node the caret is on (null when none / title). */
+  const activeNode = rootNode && activeId ? findNode(rootNode, activeId) : null
+
   const setNodeText = (id: string, text: string) => rootNode && setRoot(patchTree(rootNode, id, { text }))
   const setNodeNote = (id: string, note: string) => rootNode && setRoot(patchTree(rootNode, id, { note }))
   const setNodePatch = (id: string, patch: Partial<ONode>) => rootNode && setRoot(patchTree(rootNode, id, patch))
@@ -282,9 +334,31 @@ export default function OutlineEditor() {
   const setImage = (id: string, src: string | null) => setNodePatch(id, src ? { image: { src } } : { image: undefined })
 
   const addImageFile = (id: string, file: File) => {
-    compressImage(file)
-      .then((src) => setImage(id, src))
-      .catch(() => alert('Could not load that image.'))
+    if (!neonUser) {
+      compressImage(file)
+        .then((src) => setImage(id, src))
+        .catch(() => alert('Could not load that image.'))
+      return
+    }
+    // Signed in → store the compressed image in the Neon `uploads` bucket and
+    // keep only its URL in the workspace (so every device can render it).
+    void (async () => {
+      try {
+        const blob = await compressImageBlob(file)
+        const fd = new FormData()
+        fd.set('file', new File([blob], 'image.jpg', { type: blob.type || 'image/jpeg' }))
+        const res = await authedFetch('/api/uploads', { method: 'POST', body: fd })
+        if (!res) return // signed out mid-flight
+        if (!res.ok) throw new Error(`upload failed (${res.status})`)
+        const { url } = (await res.json()) as { key: string; url: string }
+        setImage(id, url)
+      } catch (err) {
+        console.warn('[uploads] image upload failed; storing it inline instead', err)
+        compressImage(file)
+          .then((src) => setImage(id, src))
+          .catch(() => alert('Could not load that image.'))
+      }
+    })()
   }
 
   const onFilePicked = (e: ChangeEvent<HTMLInputElement>) => {
@@ -297,8 +371,22 @@ export default function OutlineEditor() {
   // ---- input sync + slash menu ----
   const onRowInput = (el: HTMLDivElement, id: string) => {
     const text = sanitizeHTML(el.innerHTML)
-    setNodeText(id, text)
     const plain = plainText(text)
+    // Markdown-ish: "- " at the start of a text block turns it into a bullet.
+    // One combined patch — clearing the typed prefix and switching the block
+    // type must not derive from two renders (React batches this handler).
+    const node = rootNode ? findNode(rootNode, id) : null
+    if (node?.type === 'text' && /^-\s/.test(plain)) {
+      setNodePatch(id, {
+        text: text.replace(/^-(?:&nbsp;|&#160;|\u00A0| )/, ''),
+        type: undefined,
+        size: undefined,
+      })
+      setFocusSpec({ id, pos: 0 })
+      setSlash((s) => (s?.id === id ? null : s))
+      return
+    }
+    setNodeText(id, text)
     if (plain.startsWith('/')) {
       const r = el.getBoundingClientRect()
       setSlash((s) => ({
@@ -332,12 +420,14 @@ export default function OutlineEditor() {
           label: 'Image — from URL',
           icon: Link2,
           run: () => {
-            setNodeText(slash.id, '')
             setSlash(null)
             const url = prompt('Image URL (https://…)')?.trim()
             if (url) {
               if (!/^https?:\/\//i.test(url)) alert('Please paste an http(s) URL.')
-              else setImage(slash.id, url)
+              // Single root update: clearing the typed "/…" and setting the
+              // image must not derive from two stale renders (React batches
+              // this handler) — patch both in one pass.
+              else apply({ root: patchTree(ctx.root, slash.id, { image: { src: url }, text: '' }) })
             }
           },
         },
@@ -346,9 +436,64 @@ export default function OutlineEditor() {
           label: 'Note',
           icon: StickyNote,
           run: () => {
+            setSlash(null)
+            // Single root update (see img-url): clear the typed "/…" and add
+            // the note in one pass so the two patches can't clobber each other.
+            const cleared = patchTree(ctx.root, slash.id, { text: '' })
+            apply(op.addNote({ root: cleared, zoomId }, slash.id))
+          },
+        },
+        ...BLOCKS.map((b) => ({
+          key: `block-${b.label.toLowerCase()}`,
+          label: b.slash,
+          icon: b.label === 'Text' ? Type : b.label === 'Bullet' ? List : b.label === 'H1' ? Heading1 : b.label === 'H2' ? Heading2 : Heading3,
+          run: () => {
+            setSlash(null)
+            // Single root update (see img-url): clear the typed "/…" and
+            // apply the block patch in one pass.
+            apply({ root: patchTree(ctx.root, slash.id, { ...b.patch, text: '' }) })
+          },
+        })),
+        {
+          key: 'ai',
+          label: 'AI — summarize page',
+          icon: Sparkles,
+          run: () => {
             setNodeText(slash.id, '')
             setSlash(null)
-            apply(op.addNote(ctx, slash.id))
+            void (async () => {
+              try {
+                const outlineText = outlineToText(start ?? { id: '', text: '', children: [] })
+                if (!outlineText.trim()) return
+                const res = await authedJson('/api/ai', { prompt: `Summarize this page of my outliner notes:\n\n${outlineText}` })
+                if (!res) return // signed out
+                if (!res.ok) {
+                  const body = (await res.json().catch(() => null)) as { detail?: string; error?: string } | null
+                  alert(body?.detail ?? body?.error ?? `AI request failed (${res.status}).`)
+                  return
+                }
+                const { text } = (await res.json()) as { text: string }
+                const summary = text.trim()
+                if (!summary) return
+                // Functional updates, so edits made while the request was in
+                // flight are preserved.
+                const fresh = mkNode({ text: summary })
+                setTreeFn((tree) =>
+                  doc
+                    ? updateDoc(tree, doc.id, (d) => ({
+                        ...d,
+                        root: withChildren(d.root, slash.id, (cs) => [...cs, fresh]),
+                      }))
+                    : tree,
+                )
+                setFocusSpec({ id: fresh.id, pos: 0 })
+              } catch (err) {
+                // The @neon/auth wrapper throws AuthApiError on HTTP failures
+                // (e.g. a mint token that expired mid-flight).
+                console.error('[ai] summarize failed:', err)
+                alert('AI request failed — try again.')
+              }
+            })()
           },
         },
         {
@@ -356,9 +501,10 @@ export default function OutlineEditor() {
           label: 'Toggle done',
           icon: Check,
           run: () => {
-            setNodeText(slash.id, '')
             setSlash(null)
-            apply(op.toggleDone(ctx, slash.id))
+            // Single root update (see img-url).
+            const cleared = patchTree(ctx.root, slash.id, { text: '' })
+            apply(op.toggleDone({ root: cleared, zoomId }, slash.id))
           },
         },
         {
@@ -657,13 +803,30 @@ export default function OutlineEditor() {
               <Menu className="h-4 w-4" />
             </button>
             <span className="text-sm font-semibold tracking-tight">DMMJ</span>
-            <span className="rounded-full bg-neutral-100 px-2 py-0.5 text-[11px] text-neutral-500">
-              outliner · saves locally
-            </span>
+            <div className="ml-auto flex items-center gap-2">
+              {saveWarn && (
+                <span
+                  title="Browser storage is full — changes may not persist"
+                  className="text-amber-600"
+                >
+                  <span className="text-xs">⚠</span>
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={reset}
+                title="Reset workspace"
+                aria-label="Reset workspace"
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-neutral-400 hover:bg-neutral-100 hover:text-neutral-700"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+              </button>
+              <NeonPanel sync={sync} />
+            </div>
           </div>
         </header>
 
-        <main className="mx-auto max-w-3xl px-4 pb-24 pt-6">
+        <main className="mx-auto max-w-3xl px-4 pb-32 pt-6 sm:pb-12">
           {!doc ? (
             <div className="py-16 text-center">
               <p className="text-sm text-neutral-400">Nothing open.</p>
@@ -715,13 +878,23 @@ export default function OutlineEditor() {
                 {rows.map((row) => {
                   const n = row.node
                   const hasChildren = n.children.length > 0
+                  const isText = n.type === 'text'
                   const nodeColor = n.color ? { color: n.color } : undefined
+                  // Text blocks (paragraphs / headlines) get breathing room via
+                  // padding — the rows container uses space-y, so margins would fight it.
+                  const spacing = isText
+                    ? n.size === 'lg'
+                      ? 'pt-3 pb-1'
+                      : n.size
+                        ? 'pt-2 pb-0.5'
+                        : 'pt-0.5 pb-2'
+                    : ''
                   return (
                     <div
                       key={n.id}
                       className={`group relative flex items-start rounded-md px-1 ${
                         !n.image && activeId === n.id ? 'bg-neutral-100/70' : ''
-                      }`}
+                      } ${spacing}`}
                       style={{ paddingLeft: row.depth * 22 }}
                       onClick={(e) => {
                         if ((e.target as HTMLElement).closest('[contenteditable],textarea,button,img')) return
@@ -739,6 +912,27 @@ export default function OutlineEditor() {
                           />
                         ))}
 
+                      {isText ? (
+                        <div className="flex w-[18px] shrink-0 items-start pt-[6px]">
+                          {hasChildren && (
+                            <button
+                              type="button"
+                              aria-label={n.collapsed ? 'Expand' : 'Collapse'}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                apply(op.toggleCollapse(ctx, n.id))
+                              }}
+                              className="flex h-[14px] w-[14px] items-center justify-center rounded text-neutral-400 hover:text-neutral-900"
+                            >
+                              {n.collapsed ? (
+                                <ChevronRight className="h-3.5 w-3.5" />
+                              ) : (
+                                <ChevronDown className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                          )}
+                        </div>
+                      ) : (
                       <div className="flex w-[42px] shrink-0 items-start pt-[8px] text-neutral-900">
                         {hasChildren ? (
                           <button
@@ -772,6 +966,7 @@ export default function OutlineEditor() {
                           {bulletSpan(n, hasChildren)}
                         </button>
                       </div>
+                      )}
 
                       <div className="min-w-0 flex-1 pt-[3px]">
                         <AutoEditable
@@ -783,7 +978,13 @@ export default function OutlineEditor() {
                           onPaste={(e) => onRowPaste(e, n.id)}
                           onFocus={() => setActiveId(n.id)}
                           style={nodeColor}
-                          className={`text-[16px] leading-6 ${
+                          className={`${
+                            isText
+                              ? n.size
+                                ? SIZE_CLASS[n.size]
+                                : 'text-[16px] leading-[26px]'
+                              : 'text-[16px] leading-6'
+                          } ${
                             n.done ? 'text-neutral-400 line-through decoration-neutral-300' : ''
                           }`}
                         />
@@ -860,13 +1061,22 @@ export default function OutlineEditor() {
               </div>
 
               {rows.length === 0 && (
-                <button
-                  type="button"
-                  onClick={() => apply(op.appendChild(ctx))}
-                  className="mt-4 rounded-lg border border-dashed border-neutral-300 px-4 py-2 text-sm text-neutral-500 hover:bg-neutral-50"
-                >
-                  Add your first bullet
-                </button>
+                <div className="mt-4 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => apply(op.appendChild(ctx))}
+                    className="rounded-lg border border-dashed border-neutral-300 px-4 py-2 text-sm text-neutral-500 hover:bg-neutral-50"
+                  >
+                    Add your first bullet
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => apply(op.appendChild(ctx, { type: 'text' }))}
+                    className="rounded-lg border border-dashed border-neutral-300 px-4 py-2 text-sm text-neutral-500 hover:bg-neutral-50"
+                  >
+                    Start writing text
+                  </button>
+                </div>
               )}
             </>
           )}
@@ -889,6 +1099,40 @@ export default function OutlineEditor() {
             >
               {menu.kind === 'style' ? (
                 <div className="space-y-3">
+                  <div>
+                    <p className="mb-1 text-[11px] font-medium uppercase tracking-wider text-neutral-400">
+                      Block
+                    </p>
+                    <div className="flex flex-wrap gap-1">
+                      {BLOCKS.map((b) => {
+                        const active = blockLabelOf(menuNode) === b.label
+                        return (
+                          <button
+                            key={b.label}
+                            type="button"
+                            title={
+                              b.label === 'Text'
+                                ? 'Plain paragraph'
+                                : b.label === 'Bullet'
+                                  ? 'List item'
+                                  : `Headline — ${b.label}`
+                            }
+                            onClick={() => {
+                              setNodePatch(menu.id, b.patch)
+                              setMenu(null)
+                            }}
+                            className={`h-7 min-w-7 rounded-md border px-2 text-[13px] ${
+                              active
+                                ? 'border-neutral-800 bg-neutral-100 font-semibold'
+                                : 'border-neutral-200 hover:border-neutral-400'
+                            }`}
+                          >
+                            {b.label}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
                   <div>
                     <p className="mb-1 text-[11px] font-medium uppercase tracking-wider text-neutral-400">
                       Bullet
@@ -1060,6 +1304,15 @@ export default function OutlineEditor() {
           onChange={(e) => onFilePicked(e)}
         />
 
+        {/* Neon Realtime: live workspace row subscription (headless) */}
+        {sync.sealedQuery && (
+          <WorkspaceLive
+            sealedQuery={sync.sealedQuery}
+            refreshQuery={sync.refreshSealedQuery}
+            onSnapshot={sync.onLiveSnapshot}
+          />
+        )}
+
         {/* mobile editing toolbar */}
         <div className="fixed inset-x-0 bottom-0 z-20 flex justify-center pb-[max(env(safe-area-inset-bottom),0.75rem)] sm:hidden">
           <div className="flex items-center gap-0.5 rounded-2xl border border-neutral-200 bg-white/95 px-1.5 py-1 shadow-lg">
@@ -1073,6 +1326,20 @@ export default function OutlineEditor() {
               <Underline className="h-4 w-4" />
             </ToolButton>
             <span className="mx-0.5 h-5 w-px bg-neutral-200" />
+            <ToolButton
+              label={activeNode?.type === 'text' ? 'To bullet' : 'To text'}
+              disabled={!activeId}
+              onClick={() => {
+                if (!activeId || !activeNode) return
+                setNodePatch(activeId, activeNode.type === 'text' ? BLOCKS[4].patch : BLOCKS[0].patch)
+              }}
+            >
+              {activeNode?.type === 'text' ? (
+                <List className="h-4 w-4" />
+              ) : (
+                <Type className="h-4 w-4" />
+              )}
+            </ToolButton>
             <ToolButton label="New bullet below" disabled={!activeId} onClick={() => act((c, id) => {
               const el = refs.current.get(id)
               const parts = el && el instanceof HTMLDivElement ? splitHTMLAtCaret(el) : null
@@ -1111,23 +1378,6 @@ export default function OutlineEditor() {
           </div>
         </div>
 
-        <footer className="mx-auto flex max-w-3xl flex-wrap items-center gap-x-4 gap-y-1 px-4 pb-28 pt-8 text-xs text-neutral-400 sm:pb-10">
-          <span className="hidden md:inline">
-            Enter new bullet · Tab / Shift+Tab indent · Alt+↑↓ move · Cmd/Ctrl+B/I/U style ·
-            Cmd/Ctrl+Enter done · Cmd/Ctrl+J note · Esc zoom out
-          </span>
-          <span className="md:hidden">Tap a bullet, then use the toolbar.</span>
-          {saveWarn && (
-            <span className="text-amber-600">⚠ Browser storage is full — changes may not persist.</span>
-          )}
-          <button
-            type="button"
-            onClick={reset}
-            className="ml-auto flex items-center gap-1 rounded px-1 py-0.5 hover:text-neutral-600"
-          >
-            <RotateCcw className="h-3 w-3" /> Reset
-          </button>
-        </footer>
       </div>
     </div>
   )

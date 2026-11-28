@@ -11,14 +11,16 @@ function startOf(ctx: Ctx): ONode {
 }
 
 /**
- * Enter: split a bullet at the caret. The component extracts both halves
+ * Enter: split a block at the caret. The component extracts both halves
  * (see lib/caret.ts) — children stay with the first half, like Workflowy.
+ * The new sibling inherits the block type/size (Enter in a paragraph
+ * creates another paragraph, in a headline another headline).
  */
 export function splitHTML(ctx: Ctx, id: string, before: string, after: string): OpResult {
   const loc = locate(ctx.root, id)
   if (!loc?.parent) return null
   const me = loc.parent.children[loc.index]
-  const fresh = mkNode({ text: after })
+  const fresh = mkNode({ text: after, type: me.type, size: me.size })
   const root = withChildren(ctx.root, loc.parent.id, (cs) => {
     const out = [...cs]
     out[loc.index] = { ...me, text: before }
@@ -152,10 +154,10 @@ export function deleteNote(ctx: Ctx, id: string): OpResult {
   return { root: patchTree(ctx.root, id, { note: undefined }), focus: { id, pos: 'end' } }
 }
 
-/** Append an empty bullet as the last child of the current page (title Enter / empty state). */
-export function appendChild(ctx: Ctx): OpResult {
+/** Append an empty block as the last child of the current page (title Enter / empty state). */
+export function appendChild(ctx: Ctx, partial: Partial<ONode> = {}): OpResult {
   const start = startOf(ctx)
-  const fresh = mkNode()
+  const fresh = mkNode(partial)
   return {
     root: withChildren(ctx.root, start.id, (cs) => [...cs, fresh]),
     focus: { id: fresh.id, pos: 0 },

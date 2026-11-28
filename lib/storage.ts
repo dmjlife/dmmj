@@ -3,6 +3,7 @@ import { uid } from './tree'
 
 const KEY_V2 = 'dmmj.workspace.v2'
 const KEY_V1 = 'dmmj.outline.v1'
+const KEY_SAVED_AT = 'dmmj.savedAt'
 
 type AnyNode = Record<string, unknown>
 
@@ -67,9 +68,20 @@ export function saveWorkspace(ws: Workspace): boolean {
   if (typeof window === 'undefined') return true
   try {
     window.localStorage.setItem(KEY_V2, JSON.stringify({ v: 2, ...ws }))
+    window.localStorage.setItem(KEY_SAVED_AT, String(Date.now()))
     return true
   } catch {
     return false // quota exceeded (private mode / too many images)
+  }
+}
+
+/** Wall-clock `Date.now()` of the last successful local save (for sync reconciliation). */
+export function readSavedAt(): number {
+  if (typeof window === 'undefined') return 0
+  try {
+    return Number(window.localStorage.getItem(KEY_SAVED_AT)) || 0
+  } catch {
+    return 0
   }
 }
 
@@ -78,6 +90,7 @@ export function clearWorkspace(): void {
   try {
     window.localStorage.removeItem(KEY_V2)
     window.localStorage.removeItem(KEY_V1)
+    window.localStorage.removeItem(KEY_SAVED_AT)
   } catch {
     // ignore
   }

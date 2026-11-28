@@ -8,17 +8,17 @@ function readAsDataURL(file: File): Promise<string> {
 }
 
 /**
- * Downscale + re-encode an image file as JPEG so it fits in localStorage
- * (the ~5MB quota is the constraint until cloud sync lands).
+ * Decode + downscale an image onto a white-flattened canvas, so it fits both
+ * localStorage (data URL) and the Neon `uploads` bucket (Blob).
  */
-export async function compressImage(file: File, maxDim = 1280, quality = 0.82): Promise<string> {
+async function scaledCanvas(file: File, maxDim: number): Promise<HTMLCanvasElement | null> {
   const dataURL = await readAsDataURL(file)
   const img = new Image()
   img.src = dataURL
   try {
     await img.decode()
   } catch {
-    return dataURL // not decodable (e.g. exotic format) — store as-is
+    return null // not decodable (e.g. exotic format)
   }
   const w = img.naturalWidth || 1
   const h = img.naturalHeight || 1
@@ -29,13 +29,31 @@ export async function compressImage(file: File, maxDim = 1280, quality = 0.82): 
   canvas.width = cw
   canvas.height = ch
   const ctx = canvas.getContext('2d')
-  if (!ctx) return dataURL
+  if (!ctx) return null
   ctx.fillStyle = '#ffffff' // flatten transparency for JPEG
   ctx.fillRect(0, 0, cw, ch)
   ctx.drawImage(img, 0, 0, cw, ch)
+  return canvas
+}
+
+/** Downscale + re-encode as a JPEG data URL (localStorage path). */
+export async function compressImage(file: File, maxDim = 1280, quality = 0.82): Promise<string> {
+  const dataURL = await readAsDataURL(file)
+  const canvas = await scaledCanvas(file, maxDim)
+  if (!canvas) return dataURL
   try {
     return canvas.toDataURL('image/jpeg', quality)
   } catch {
     return dataURL
   }
+}
+
+/** Downscale + re-encode as a JPEG Blob (Neon Object Storage path). */
+export async function compressImageBlob(file: File, maxDim = 1280, quality = 0.82): Promise<Blob> {
+  const canvas = await scaledCanvas(file, maxDim)
+  if (canvas) {
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality))
+    if (blob) return blob
+  }
+  return file // not decodable — upload as-is
 }

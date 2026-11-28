@@ -1,5 +1,11 @@
 export type BulletStyle = 'dot' | 'ring' | 'star' | 'chevron' | 'none'
 
+/** Block type: 'bullet' (list item, the default) or 'text' (paragraph / headline). */
+export type BlockType = 'bullet' | 'text'
+
+/** Font size for text blocks — headline sizes. Undefined = normal body text. */
+export type BlockSize = 'lg' | 'md' | 'sm'
+
 export type ONode = {
   id: string
   /** Bullet text as sanitized HTML (b/strong/i/em/u/s/br allowed). */
@@ -15,6 +21,10 @@ export type ONode = {
   color?: string
   /** Bullet glyph override. Undefined = auto (filled when it has children). */
   bullet?: BulletStyle
+  /** 'text' renders a plain paragraph / headline instead of a list item. */
+  type?: BlockType
+  /** Headline size for text blocks (lg/md/sm). Undefined = body text. */
+  size?: BlockSize
 }
 
 /**
