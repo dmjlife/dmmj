@@ -18,7 +18,8 @@ the app behaves exactly like the old local-only build.
   plain paragraph or `/h1`–`/h3` for headline sizes (switch block type and
   size from the palette popover or the phone toolbar's Type/List button).
   Enter inside a paragraph creates another paragraph, and typing `- ` at the
-  start of any line turns it into a bullet (the prefix is stripped).
+  start of any line turns it into a bullet (the prefix is stripped), while
+  Enter on an empty bullet turns it back into a paragraph.
 - **Text styling** — bold, italic and underline, inline. Select text and press
   Cmd/Ctrl+B / I / U (or use the phone toolbar). Stored as sanitized HTML.
 - **Bullet styling** — per-bullet colors and bullet glyphs
@@ -142,7 +143,7 @@ settings, then register it as a Neon trusted domain and a Realtime origin too).
 
 | Key | Action |
 | --- | --- |
-| Enter | New bullet (splits the line at the caret) |
+| Enter | New bullet (splits the line at the caret; on an empty bullet, turns it into a text block) |
 | Shift+Enter | Line break inside a bullet |
 | Tab / Shift+Tab | Indent / outdent |
 | Backspace (empty bullet) | Delete bullet |

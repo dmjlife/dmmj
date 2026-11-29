@@ -732,6 +732,15 @@ export default function OutlineEditor() {
     }
     if (e.key === 'Enter' && !e.shiftKey && !isMod(e)) {
       e.preventDefault()
+      // Enter on an empty bullet exits list mode: the bullet becomes a
+      // plain text block (like typing a paragraph) instead of spawning
+      // another empty bullet.
+      const n = row.node
+      if (n.type !== 'text' && !plainText(n.text) && !n.image) {
+        setNodePatch(id, BLOCKS[0].patch)
+        setFocusSpec({ id, pos: 0 })
+        return
+      }
       doSplit(id)
       return
     }
