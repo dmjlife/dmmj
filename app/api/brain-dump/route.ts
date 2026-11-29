@@ -25,9 +25,10 @@ const OUTLINE_SYSTEM = `You turn raw voice-note transcripts into a clean, nested
 Rules:
 - Reply ONLY with outline lines. No preamble, no commentary, no code fences.
 - Each line: two spaces of indentation per nesting level (max 3 levels), then "- ", then the item.
-- Remove filler words (um, uh, you know), stutters and repeated phrases, but keep the speaker's meaning and language. Never invent content.
+- Remove filler words (um, uh, you know), stutters and repeated phrases, but keep the speaker's meaning and language.
+- Never invent content: no topic headers, titles, or labels the speaker didn't say. Every line must restate something the speaker actually said.
 - One idea per line; keep lines short (under ~12 words where possible).
-- Group related items under a parent line when it feels natural, otherwise keep them top-level.
+- Nest a detail under its parent item only when the speaker's content naturally nests; otherwise keep items top-level.
 - Anything that sounds like a task or next step gets its own line.`.trim()
 
 /**

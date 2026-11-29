@@ -413,7 +413,7 @@ export default function OutlineEditor() {
         alert(body?.detail ?? body?.error ?? `Brain Dump failed (${res.status}).`)
         return
       }
-      const body = (await res.json()) as { transcript: string; items: { text: string; depth: number }[] }
+      const body = (await res.json()) as { items: { text: string; depth: number }[] }
       if (!body.items.length) return
 
       // Flat {text, depth} list → nested ONodes (lastAt[d] = last node at depth d).
@@ -430,17 +430,7 @@ export default function OutlineEditor() {
         lastAt[depth] = node
         prevDepth = depth
       }
-      const stamp = new Date().toLocaleString(undefined, {
-        month: 'short',
-        day: 'numeric',
-        hour: 'numeric',
-        minute: '2-digit',
-      })
-      const dumpNode = mkNode({
-        text: `🎙 Brain dump — ${stamp}`,
-        note: body.transcript || undefined,
-        children: roots,
-      })
+      // Just the items — no wrapper, no timestamp, no transcript note.
       // Functional update, so edits made while the request was in flight are
       // preserved (same pattern as the /ai slash command).
       const pageId = start.id
@@ -448,11 +438,11 @@ export default function OutlineEditor() {
         doc
           ? updateDoc(tree, doc.id, (d) => ({
               ...d,
-              root: withChildren(d.root, pageId, (cs) => [...cs, dumpNode]),
+              root: withChildren(d.root, pageId, (cs) => [...cs, ...roots]),
             }))
           : tree,
       )
-      setFocusSpec({ id: dumpNode.id, pos: 0 })
+      if (roots[0]) setFocusSpec({ id: roots[0].id, pos: 0 })
     } catch (err) {
       // The @neon/auth wrapper throws AuthApiError on HTTP failures
       // (e.g. a mint token that expired mid-flight).

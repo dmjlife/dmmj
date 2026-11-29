@@ -33,9 +33,9 @@ the app behaves exactly like the old local-only build.
   mic button (phones) and just talk. The voice
   note is recorded in the browser (webm/opus, mp4 on iOS), sent to
   `POST /api/brain-dump`, transcribed through OpenRouter's speech-to-text
-  endpoint, and reorganized by a chat model into clean nested bullets. They
-  land at the end of the current page under a dated "🎙 Brain dump" item,
-  with the raw transcript as its note. Recordings auto-stop after 4 minutes;
+  endpoint, and reorganized by a chat model into clean nested bullets that
+  are appended straight to the end of the current page — just what you said,
+  nothing else. Recordings auto-stop after 4 minutes;
   needs sign-in and the OpenRouter key below.
 - **Accounts & sync** — sign in at `/auth/sign-in` (or from the Neon header
   button) to sync the workspace to your account, live across devices via
