@@ -18,7 +18,7 @@ the app behaves exactly like the old local-only build.
   plain paragraph or `/h1`–`/h3` for headline sizes (switch block type and
   size from the palette popover or the phone toolbar's Type/List button).
   Enter inside a paragraph creates another paragraph, and typing `- ` at the
-  start of a text line turns it back into a bullet.
+  start of any line turns it into a bullet (the prefix is stripped).
 - **Text styling** — bold, italic and underline, inline. Select text and press
   Cmd/Ctrl+B / I / U (or use the phone toolbar). Stored as sanitized HTML.
 - **Bullet styling** — per-bullet colors and bullet glyphs
@@ -27,8 +27,16 @@ the app behaves exactly like the old local-only build.
   they land in the branch's `uploads` bucket and render on every device;
   signed out they stay inline data URLs. Pasting an image also attaches it.
 - **Notes** — smaller grey text under a bullet (Cmd/Ctrl+J).
-- **AI summarize** — type `/ai` in a bullet: the page's outline goes through
-  the Neon AI Gateway and the summary lands as a nested bullet.
+- **AI summarize** — type `/ai` in a bullet: the page's outline goes through the
+  Neon AI Gateway and the summary lands as a nested bullet.
+- **Brain Dump** — tap **Brain Dump** in the header (desktop) or the floating
+  mic button (phones) and just talk. The voice
+  note is recorded in the browser (webm/opus, mp4 on iOS), sent to
+  `POST /api/brain-dump`, transcribed through OpenRouter's speech-to-text
+  endpoint, and reorganized by a chat model into clean nested bullets. They
+  land at the end of the current page under a dated "🎙 Brain dump" item,
+  with the raw transcript as its note. Recordings auto-stop after 4 minutes;
+  needs sign-in and the OpenRouter key below.
 - **Accounts & sync** — sign in at `/auth/sign-in` (or from the Neon header
   button) to sync the workspace to your account, live across devices via
   Neon Realtime; signed out, the app stays local-only.
@@ -61,6 +69,15 @@ are wired into the app:
 | **Realtime** | a sealed live query on the workspace row — `POST /api/workspace/live` seals; the browser subscribes and adopts changes from other devices |
 
 Notes:
+
+- **Brain Dump's OpenRouter key** (`.env.local`): `AI_API_BASE_URL`
+  (default `https://openrouter.ai/api/v1`) and `AI_API_KEY`. Model choice is
+  resolved from the live `/models` catalog: a speech-to-text model from
+  `/models?output_modalities=transcription` (preferring
+  `openai/gpt-4o-mini-transcribe`, then Whisper), and a chat model for the
+  structuring pass (preferring `openai/gpt-5-mini`, then
+  `google/gemini-2.5-flash`). For Vercel deploys, set both vars as secrets in
+  the project — Brain Dump 503s with `AI_NOT_CONFIGURED` without them.
 
 - **AI Gateway credits**: requests return `403 AI_GATEWAY_NO_MODEL` until the
   Neon organization has prepaid AI Gateway credits (Billing page). Buy

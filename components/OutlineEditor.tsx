@@ -21,7 +21,9 @@ import {
   IndentDecrease,
   IndentIncrease,
   Italic,
+  Loader2,
   Menu,
+  Mic,
   Palette,
   RotateCcw,
   Sparkles,
@@ -73,6 +75,12 @@ import { findNode, findPath, mkNode, patchTree, visibleRows, withChildren } from
 import type { FlatRow } from '@/lib/tree'
 
 const isMod = (e: ReactKeyboardEvent) => e.metaKey || e.ctrlKey
+
+/** Brain Dump recordings stop automatically after this long (keeps the
+ * base64 payload comfortably under Vercel's 4.5 MB request-body cap). */
+const MAX_DUMP_SECONDS = 240
+
+const dumpClock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
 
 const COLORS = ['#dc2626', '#ea580c', '#d97706', '#16a34a', '#2563eb', '#7c3aed', '#db2777', '#525252']
 const BULLETS: { value?: BulletStyle; label: string }[] = [
@@ -133,6 +141,14 @@ export default function OutlineEditor() {
   const refs = useRef(new Map<string, HTMLElement>())
   const fileInput = useRef<HTMLInputElement | null>(null)
   const uploadTarget = useRef<string | null>(null)
+
+  // ---- Brain Dump: voice → OpenRouter → nested items ----
+  const [dump, setDump] = useState<{ state: 'recording' | 'sending'; seconds: number } | null>(null)
+  const dumpRecorder = useRef<MediaRecorder | null>(null)
+  const dumpChunks = useRef<Blob[]>([])
+  const dumpStream = useRef<MediaStream | null>(null)
+  const dumpTimer = useRef<ReturnType<typeof setInterval> | null>(null)
+  const dumpStart = useRef(0)
 
   // ---- load once, on the client ----
   useEffect(() => {
@@ -368,15 +384,162 @@ export default function OutlineEditor() {
     e.target.value = ''
   }
 
+  // ---- Brain Dump: record with MediaRecorder, POST the audio to
+  // /api/brain-dump (OpenRouter STT + structuring), insert the items ----
+  const teardownDump = () => {
+    if (dumpTimer.current) {
+      clearInterval(dumpTimer.current)
+      dumpTimer.current = null
+    }
+    dumpStream.current?.getTracks().forEach((t) => t.stop())
+    dumpStream.current = null
+  }
+
+  const finishDump = async (blob: Blob, format: string) => {
+    setDump({ state: 'sending', seconds: 0 })
+    try {
+      if (!doc || !start) return
+      const buf = new Uint8Array(await blob.arrayBuffer())
+      let bin = ''
+      for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000))
+      const res = await authedJson('/api/brain-dump', { audio: btoa(bin), format })
+      if (!res) {
+        // signed out — authedJson returns null without a session token
+        alert('Sign in to use Brain Dump (it calls the OpenRouter API from the server).')
+        return
+      }
+      if (!res.ok) {
+        const body = (await res.json().catch(() => null)) as { detail?: string; error?: string } | null
+        alert(body?.detail ?? body?.error ?? `Brain Dump failed (${res.status}).`)
+        return
+      }
+      const body = (await res.json()) as { transcript: string; items: { text: string; depth: number }[] }
+      if (!body.items.length) return
+
+      // Flat {text, depth} list → nested ONodes (lastAt[d] = last node at depth d).
+      const roots: ONode[] = []
+      const lastAt: (ONode | undefined)[] = []
+      let prevDepth = 0
+      for (const it of body.items) {
+        const depth = Math.max(0, Math.min(it.depth, prevDepth + 1))
+        const node = mkNode({ text: it.text })
+        const parent = depth > 0 ? lastAt[depth - 1] : undefined
+        if (parent) parent.children.push(node)
+        else roots.push(node)
+        lastAt.length = depth + 1
+        lastAt[depth] = node
+        prevDepth = depth
+      }
+      const stamp = new Date().toLocaleString(undefined, {
+        month: 'short',
+        day: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+      })
+      const dumpNode = mkNode({
+        text: `🎙 Brain dump — ${stamp}`,
+        note: body.transcript || undefined,
+        children: roots,
+      })
+      // Functional update, so edits made while the request was in flight are
+      // preserved (same pattern as the /ai slash command).
+      const pageId = start.id
+      setTreeFn((tree) =>
+        doc
+          ? updateDoc(tree, doc.id, (d) => ({
+              ...d,
+              root: withChildren(d.root, pageId, (cs) => [...cs, dumpNode]),
+            }))
+          : tree,
+      )
+      setFocusSpec({ id: dumpNode.id, pos: 0 })
+    } catch (err) {
+      // The @neon/auth wrapper throws AuthApiError on HTTP failures
+      // (e.g. a mint token that expired mid-flight).
+      console.error('[brain-dump] failed:', err)
+      alert('Brain Dump failed — try again.')
+    } finally {
+      setDump(null)
+    }
+  }
+
+  const toggleDump = () => {
+    if (dump?.state === 'sending') return
+    if (dump?.state === 'recording') {
+      dumpRecorder.current?.stop() // onstop → teardown + finishDump
+      return
+    }
+    if (!doc || !start) return
+    // The OpenRouter key lives on the server, so the request must be signed.
+    if (!neonUser) {
+      alert('Sign in to use Brain Dump (it calls the OpenRouter API from the server).')
+      return
+    }
+    if (typeof MediaRecorder === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      alert('Audio recording is not supported in this browser.')
+      return
+    }
+    void (async () => {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+        // webm/opus on Chrome/Android/Firefox, mp4/aac on iOS Safari.
+        const mimes: [string, string][] = [
+          ['audio/webm;codecs=opus', 'webm'],
+          ['audio/webm', 'webm'],
+          ['audio/mp4', 'mp4'],
+          ['audio/aac', 'aac'],
+          ['audio/ogg;codecs=opus', 'ogg'],
+        ]
+        const hit = mimes.find(([m]) => MediaRecorder.isTypeSupported(m))
+        const rec = new MediaRecorder(stream, hit ? { mimeType: hit[0], audioBitsPerSecond: 32_000 } : undefined)
+        dumpStream.current = stream
+        dumpRecorder.current = rec
+        dumpChunks.current = []
+        const format = hit?.[1] ?? (rec.mimeType.startsWith('audio/mp4') ? 'mp4' : 'webm')
+        rec.ondataavailable = (e) => {
+          if (e.data.size) dumpChunks.current.push(e.data)
+        }
+        rec.onstop = () => {
+          teardownDump()
+          dumpRecorder.current = null
+          const blob = new Blob(dumpChunks.current, { type: rec.mimeType || 'audio/webm' })
+          dumpChunks.current = []
+          if (!blob.size) {
+            setDump(null)
+            return
+          }
+          void finishDump(blob, format)
+        }
+        rec.start(500)
+        dumpStart.current = Date.now()
+        setDump({ state: 'recording', seconds: 0 })
+        dumpTimer.current = setInterval(() => {
+          const secs = Math.floor((Date.now() - dumpStart.current) / 1000)
+          setDump((d) => (d && d.state === 'recording' ? { ...d, seconds: secs } : d))
+          if (secs >= MAX_DUMP_SECONDS) dumpRecorder.current?.stop()
+        }, 1000)
+      } catch (err) {
+        teardownDump()
+        setDump(null)
+        alert(
+          err instanceof Error && err.name === 'NotAllowedError'
+            ? 'Microphone permission was denied.'
+            : 'Could not start recording — check microphone access.',
+        )
+      }
+    })()
+  }
+
   // ---- input sync + slash menu ----
   const onRowInput = (el: HTMLDivElement, id: string) => {
     const text = sanitizeHTML(el.innerHTML)
     const plain = plainText(text)
-    // Markdown-ish: "- " at the start of a text block turns it into a bullet.
+    // Markdown-ish: "- " at the start of any block makes it a bullet item —
+    // text blocks/headlines convert, bullets just drop the typed prefix.
     // One combined patch — clearing the typed prefix and switching the block
     // type must not derive from two renders (React batches this handler).
     const node = rootNode ? findNode(rootNode, id) : null
-    if (node?.type === 'text' && /^-\s/.test(plain)) {
+    if (node && /^-\s/.test(plain)) {
       setNodePatch(id, {
         text: text.replace(/^-(?:&nbsp;|&#160;|\u00A0| )/, ''),
         type: undefined,
@@ -803,6 +966,23 @@ export default function OutlineEditor() {
               <Menu className="h-4 w-4" />
             </button>
             <span className="text-sm font-semibold tracking-tight">DMMJ</span>
+            {dump && (
+              <span
+                className={`ml-1 inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                  dump.state === 'recording' ? 'bg-red-50 text-red-600' : 'bg-neutral-100 text-neutral-500'
+                }`}
+                aria-live="polite"
+              >
+                {dump.state === 'recording' ? (
+                  <>
+                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-red-500" />
+                    {dumpClock(dump.seconds)} · tap mic to stop
+                  </>
+                ) : (
+                  'Transcribing…'
+                )}
+              </span>
+            )}
             <div className="ml-auto flex items-center gap-2">
               {saveWarn && (
                 <span
@@ -812,6 +992,31 @@ export default function OutlineEditor() {
                   <span className="text-xs">⚠</span>
                 </span>
               )}
+              <button
+                type="button"
+                onClick={toggleDump}
+                disabled={!doc || dump?.state === 'sending'}
+                title={
+                  dump?.state === 'recording'
+                    ? `Stop Brain Dump (${dumpClock(dump.seconds)})`
+                    : 'Brain Dump — record a voice note, get outline items'
+                }
+                aria-label={
+                  dump?.state === 'recording'
+                    ? 'Stop Brain Dump'
+                    : 'Record a Brain Dump voice note'
+                }
+                className="hidden h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13px] font-medium text-neutral-500 hover:bg-neutral-100 hover:text-neutral-800 disabled:opacity-40 sm:flex"
+              >
+                {dump?.state === 'sending' ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Mic
+                    className={`h-3.5 w-3.5 ${dump?.state === 'recording' ? 'animate-pulse text-red-500' : ''}`}
+                  />
+                )}
+                {dump?.state === 'recording' ? 'Stop' : 'Brain Dump'}
+              </button>
               <button
                 type="button"
                 onClick={reset}
@@ -1377,6 +1582,33 @@ export default function OutlineEditor() {
             </ToolButton>
           </div>
         </div>
+
+        {/* Brain Dump: floating mic trigger (phones — hidden on sm+ where the
+         * header's labeled button lives instead). Sits above the toolbar. */}
+        <button
+          type="button"
+          onClick={toggleDump}
+          disabled={!doc || dump?.state === 'sending'}
+          title={
+            dump?.state === 'recording'
+              ? `Stop Brain Dump (${dumpClock(dump.seconds)})`
+              : 'Brain Dump — record a voice note, get outline items'
+          }
+          aria-label={
+            dump?.state === 'recording' ? 'Stop Brain Dump' : 'Record a Brain Dump voice note'
+          }
+          className={`fixed bottom-24 right-4 z-20 flex h-14 w-14 items-center justify-center rounded-full border shadow-lg transition active:scale-95 disabled:opacity-40 sm:hidden ${
+            dump?.state === 'recording'
+              ? 'animate-pulse border-red-300 bg-red-500 text-white'
+              : 'border-neutral-200 bg-white text-neutral-600'
+          }`}
+        >
+          {dump?.state === 'sending' ? (
+            <Loader2 className="h-6 w-6 animate-spin" />
+          ) : (
+            <Mic className="h-6 w-6" />
+          )}
+        </button>
 
       </div>
     </div>
