@@ -40,6 +40,7 @@ import {
 } from 'lucide-react'
 import { AutoEditable } from '@/components/AutoEditable'
 import { AutoTextarea } from '@/components/AutoTextarea'
+import { FlashingCaret } from '@/components/FlashingCaret'
 import { Sidebar } from '@/components/Sidebar'
 import * as op from '@/lib/ops'
 import { clearWorkspace, loadWorkspace, saveWorkspace } from '@/lib/storage'
@@ -1516,6 +1517,9 @@ export default function OutlineEditor() {
             onSnapshot={sync.onLiveSnapshot}
           />
         )}
+
+        {/* Terminal-style flashing caret for the bullet editor (overlay) */}
+        <FlashingCaret />
 
         {/* mobile editing toolbar */}
         <div className="fixed inset-x-0 bottom-0 z-20 flex justify-center pb-[max(env(safe-area-inset-bottom),0.75rem)] sm:hidden">

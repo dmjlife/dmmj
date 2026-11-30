@@ -30,7 +30,9 @@ the app behaves exactly like the old local-only build.
 - **Notes** — smaller grey text under a bullet (Cmd/Ctrl+J).
 - **Stable caret** — autocorrect/IME markup that the sanitizer strips no
   longer resets the caret to the start of the line while typing, and active
-  IME composition is never interrupted by a DOM rewrite.
+  IME composition is never interrupted by a DOM rewrite. Bullets also draw
+  their own terminal-style flashing caret (the 1px native one is hidden),
+  so the typing point is always easy to see.
 - **AI summarize** — type `/ai` in a bullet: the page's outline goes through the
   Neon AI Gateway and the summary lands as a nested bullet.
 - **Brain Dump** — tap **Brain Dump** in the header (desktop) or the floating

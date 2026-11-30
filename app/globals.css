@@ -10,3 +10,20 @@ html {
   color: #d4d4d4;
   pointer-events: none;
 }
+
+/* Bullets draw their own caret (components/FlashingCaret.tsx) — hide the
+ * 1px native one, which is easy to lose track of. */
+[role="textbox"] {
+  caret-color: transparent;
+}
+
+@keyframes caret-blink {
+  0%,
+  49.9% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
