@@ -28,6 +28,9 @@ the app behaves exactly like the old local-only build.
   they land in the branch's `uploads` bucket and render on every device;
   signed out they stay inline data URLs. Pasting an image also attaches it.
 - **Notes** — smaller grey text under a bullet (Cmd/Ctrl+J).
+- **Stable caret** — autocorrect/IME markup that the sanitizer strips no
+  longer resets the caret to the start of the line while typing, and active
+  IME composition is never interrupted by a DOM rewrite.
 - **AI summarize** — type `/ai` in a bullet: the page's outline goes through the
   Neon AI Gateway and the summary lands as a nested bullet.
 - **Brain Dump** — tap **Brain Dump** in the header (desktop) or the floating
